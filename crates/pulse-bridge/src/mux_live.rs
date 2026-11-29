@@ -12,7 +12,7 @@
 
 use crate::{
     console_imu::{self, StreamGuard},
-    imu_live, system_host,
+    imu_live, mux_profile, system_host,
 };
 use pulse_protocol::{
     imu_wire::{self, Frame as ImuFrame},
@@ -22,7 +22,6 @@ use pulse_ui::imu::Origin;
 use std::{
     error::Error,
     io::{self, Read, Write},
-    thread,
     time::{Duration, Instant},
 };
 use tungstenite::{Error as WsError, Message};
@@ -160,7 +159,7 @@ fn valid_pico_path(path: &str) -> bool {
 
 /// One subscription *only* while K3 is visible. A stale/missing WS cannot
 /// prevent K4 from working, and no automatic publisher lifecycle is implied.
-pub fn run(serial_by_id: &str, seconds: u64) -> Result<(), Box<dyn Error>> {
+pub fn run(serial_by_id: &str, seconds: u64, profiling: bool) -> Result<(), Box<dyn Error>> {
     if !(1..=600).contains(&seconds) {
         return Err("duration must be 1..600 seconds".into());
     }
@@ -201,6 +200,9 @@ pub fn run(serial_by_id: &str, seconds: u64) -> Result<(), Box<dyn Error>> {
     let mut imu_rejected = 0u32;
     let mut ws_imu_received = 0u32;
     let mut ws_connect_failures = 0u32;
+    let mut ws_connect_attempts = 0u32;
+    let mut ws_disconnects = 0u32;
+    let mut profile = mux_profile::Profile::new(profiling);
     let mut k3 = K3Evidence::default();
     let started = Instant::now();
     let deadline = started + Duration::from_secs(seconds);
@@ -231,6 +233,16 @@ pub fn run(serial_by_id: &str, seconds: u64) -> Result<(), Box<dyn Error>> {
         let now = Instant::now();
         let active = page.current(now);
         if active != previous_page {
+            profile.transition(
+                active,
+                mux_profile::Counters {
+                    imu: imu_sent,
+                    system: sys_sent,
+                    received: ws_imu_received,
+                    connects: ws_connect_attempts,
+                    rejected: imu_rejected,
+                },
+            );
             k3.transition(previous_page, active, now, imu_sent);
             // On each visible page transition give the new source a quick
             // refresh, rather than waiting for the old page's send interval.
@@ -276,13 +288,14 @@ pub fn run(serial_by_id: &str, seconds: u64) -> Result<(), Box<dyn Error>> {
         }
 
         if ws.is_none() && now >= ws_retry_after {
+            ws_connect_attempts = ws_connect_attempts.saturating_add(1);
             match imu_live::connect_console() {
                 Ok(socket) => {
                     println!(
                         "Console read-only WS connected (K3 visible; awaiting physical samples)"
                     );
                     ws = Some(socket);
-                    source_guard = StreamGuard::default();
+                    source_guard.reset();
                 }
                 Err(_) => {
                     // No secrets, arbitrary endpoints or verbose network
@@ -353,7 +366,9 @@ pub fn run(serial_by_id: &str, seconds: u64) -> Result<(), Box<dyn Error>> {
                     }
                 }
                 Ok(Message::Ping(data)) => {
-                    socket.send(Message::Pong(data))?;
+                    if socket.send(Message::Pong(data)).is_err() {
+                        lost_ws = true;
+                    }
                 }
                 Ok(Message::Close(_)) => lost_ws = true,
                 Ok(_) => {}
@@ -366,6 +381,10 @@ pub fn run(serial_by_id: &str, seconds: u64) -> Result<(), Box<dyn Error>> {
             }
         }
         if lost_ws {
+            ws_disconnects = ws_disconnects.saturating_add(1);
+            if ws_disconnects <= 3 {
+                eprintln!("K3 Console WS lost; reconnect scheduled (Pico retained)");
+            }
             ws = None;
             ws_retry_after = Instant::now() + WS_RECONNECT_INTERVAL;
         }
@@ -376,12 +395,22 @@ pub fn run(serial_by_id: &str, seconds: u64) -> Result<(), Box<dyn Error>> {
         }
     }
 
+    profile.transition(
+        None,
+        mux_profile::Counters {
+            imu: imu_sent,
+            system: sys_sent,
+            received: ws_imu_received,
+            connects: ws_connect_attempts,
+            rejected: imu_rejected,
+        },
+    );
     k3.finish(imu_sent);
     // Closing DTR drops both Pico live sessions; no stale live data remain.
     println!(
-        "PULSE MUX SUMMARY: IMU forwarded={} SYS forwarded={} rejected={} K3_visits={} K3_empty={} WS_imu_received={} WS_connect_failures={} (source-only)",
+        "PULSE MUX SUMMARY: IMU forwarded={} SYS forwarded={} rejected={} K3_visits={} K3_empty={} WS_imu_received={} WS_connect_failures={} WS_disconnects={} (source-only)",
         imu_sent, sys_sent, imu_rejected, k3.visits, k3.empty_visits,
-        ws_imu_received, ws_connect_failures,
+        ws_imu_received, ws_connect_failures, ws_disconnects,
     );
     println!("No robot safety, CAN or motor state inferred.");
     Ok(())
