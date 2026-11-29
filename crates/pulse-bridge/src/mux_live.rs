@@ -21,7 +21,7 @@ use pulse_protocol::{
 use pulse_ui::imu::Origin;
 use std::{
     error::Error,
-    io::{self, Read, Write},
+    io,
     time::{Duration, Instant},
 };
 use tungstenite::{Error as WsError, Message};
