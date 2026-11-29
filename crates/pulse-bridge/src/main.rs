@@ -20,7 +20,7 @@ const PROTOTYPE_BOARD_ID: u32 = 1;
 
 fn usage() -> ! {
     eprintln!(
-        "usage:\n  pulse-bridge demo [count]\n  pulse-bridge serial-demo <explicit-port-path> [count]\n  pulse-bridge imu-preview <redacted-console-observation.json>\n  pulse-bridge imu-live <exact-pico-by-id-port> [seconds]\n  pulse-bridge system-preview\n  pulse-bridge system-live <exact-pico-by-id-port> [seconds]\n  pulse-bridge mux-live <exact-pico-by-id-port> [seconds]\n  pulse-bridge mux-bench <exact-pico-by-id-port> [seconds]\n  pulse-bridge mux-service <exact-pico-by-id-port>"
+        "usage:\n  pulse-bridge demo [count]\n  pulse-bridge serial-demo <explicit-port-path> [count]\n  pulse-bridge imu-preview <redacted-console-observation.json>\n  pulse-bridge imu-live <exact-pico-by-id-port> [seconds]\n  pulse-bridge system-preview\n  pulse-bridge system-live <exact-pico-by-id-port> [seconds]\n  pulse-bridge mux-live <exact-pico-by-id-port> [seconds]\n  pulse-bridge mux-bench <exact-pico-by-id-port> [seconds]\n  pulse-bridge mux-service <exact-pico-by-id-port>\n  pulse-bridge mux-service-check <exact-pico-by-id-port>"
     );
     process::exit(2);
 }
@@ -79,6 +79,12 @@ fn main() {
                 usage();
             }
             system_host::run(&args[1], parse_count(args.get(2), 30) as u64)
+        }
+        Some("mux-service-check") => {
+            if args.len() != 2 {
+                usage();
+            }
+            managed_bridge::preflight(&args[1])
         }
         Some("mux-service") => {
             if args.len() != 2 {

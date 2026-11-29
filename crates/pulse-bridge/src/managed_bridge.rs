@@ -54,13 +54,27 @@ fn install_stop_handlers() -> io::Result<()> {
 // Same-user cooperative lock held across missing-device/reconnect windows.
 // Never unlink this file: another process might already hold its inode.
 // TTYPort exclusivity separately protects the open physical CDC.
-fn service_lock() -> Result<File, Box<dyn Error>> {
+fn runtime_root() -> Result<PathBuf, Box<dyn Error>> {
     let root = PathBuf::from(env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR missing")?);
-    let uid = unsafe { libc::geteuid() };
-    let meta = fs::symlink_metadata(&root)?;
+    validate_runtime_root(&root, unsafe { libc::geteuid() })?;
+    Ok(root)
+}
+
+fn validate_runtime_root(root: &Path, uid: u32) -> Result<(), Box<dyn Error>> {
+    let meta = fs::symlink_metadata(root)?;
     if !root.is_absolute() || !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o777 != 0o700 {
         return Err("XDG_RUNTIME_DIR must be an owned private directory".into());
     }
+    Ok(())
+}
+
+fn service_lock() -> Result<File, Box<dyn Error>> {
+    let root = runtime_root()?;
+    lock_in(&root, unsafe { libc::geteuid() })
+}
+
+fn lock_in(root: &Path, uid: u32) -> Result<File, Box<dyn Error>> {
+    validate_runtime_root(root, uid)?;
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -228,12 +242,14 @@ fn wait_retry(delay: Duration) -> io::Result<()> {
             report("Waiting to retry Pico CDC; no telemetry authority")?;
             last_report = Instant::now();
         }
-        thread::sleep(Duration::from_millis(100).min(end.saturating_duration_since(Instant::now())));
+        thread::sleep(
+            Duration::from_millis(100).min(end.saturating_duration_since(Instant::now())),
+        );
     }
     Ok(())
 }
 
-pub fn run(path: &str) -> Result<(), Box<dyn Error>> {
+fn validate_host(path: &str) -> Result<(), Box<dyn Error>> {
     if unsafe { libc::geteuid() } == 0 {
         return Err("managed Pulse Bridge must run as an unprivileged host user".into());
     }
@@ -242,6 +258,25 @@ pub fn run(path: &str) -> Result<(), Box<dyn Error>> {
     }
     // Reject known containers and validate host accounting before a USB open.
     let _ = system_host::host_snapshot(1)?;
+    runtime_root()?;
+    Ok(())
+}
+
+/// Host-side readiness probe. Does not open any device or create a lock,
+/// and does not claim the port is free or a firmware handshake succeeded.
+pub fn preflight(path: &str) -> Result<(), Box<dyn Error>> {
+    validate_host(path)?;
+    let (resolved, _) = resolve_pico(path)?;
+    println!("PULSE MANAGED PREFLIGHT: read-only binding check");
+    println!("PICO_CDC={}", resolved.display());
+    println!("USB_ID=c0de:cafe descriptors=matched unique_matching_tty=1");
+    println!("Runtime directory: private and owned");
+    println!("PASS binding only; verify CDC ownership and permissions before service start");
+    Ok(())
+}
+
+pub fn run(path: &str) -> Result<(), Box<dyn Error>> {
+    validate_host(path)?;
     let _lock = service_lock()?;
     install_stop_handlers()?;
     // READY means the supervisor is running, not that a Pico or robot is ready.
@@ -272,11 +307,20 @@ pub fn run(path: &str) -> Result<(), Box<dyn Error>> {
         }
         let delay = backoff.after_failure(connected_for >= STABLE_SESSION);
         if let Err(error) = result {
-            eprintln!("PULSE SERVICE: session unavailable: {error}; retry in {}s", delay.as_secs());
+            eprintln!(
+                "PULSE SERVICE: session unavailable: {error}; retry in {}s",
+                delay.as_secs()
+            );
         } else {
-            eprintln!("PULSE SERVICE: session ended; retry in {}s", delay.as_secs());
+            eprintln!(
+                "PULSE SERVICE: session ended; retry in {}s",
+                delay.as_secs()
+            );
         }
-        report(&format!("Pico session unavailable; retry in {}s", delay.as_secs()))?;
+        report(&format!(
+            "Pico session unavailable; retry in {}s",
+            delay.as_secs()
+        ))?;
         wait_retry(delay)?;
     }
     // No restart on deliberate stop; lock drops only after the port closed.
@@ -339,11 +383,28 @@ mod tests {
     }
 
     #[test]
+    fn managed_lock_rejects_second_owner_and_releases_on_drop() {
+        use std::os::unix::fs::DirBuilderExt;
+
+        let root = env::temp_dir().join(format!("pulse-lock-fixture-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let uid = unsafe { libc::geteuid() };
+        let first = lock_in(&root, uid).unwrap();
+        assert!(lock_in(&root, uid).is_err());
+        drop(first);
+        let next = lock_in(&root, uid).unwrap();
+        drop(next);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn notify_supports_systemd_abstract_socket() {
         let name = format!("pulse-notify-fixture-{}", std::process::id());
         let addr = SocketAddr::from_abstract_name(name.as_bytes()).unwrap();
         let server = UnixDatagram::bind_addr(&addr).unwrap();
-        server.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
         let path = format!("@{name}");
         notify_at(path.as_ref(), "WATCHDOG=1").unwrap();
         let mut buf = [0u8; 64];

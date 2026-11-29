@@ -26,11 +26,11 @@ Build on a development checkout, not the frozen release branch:
     cargo fmt --all -- --check
     RUSTFLAGS="-D warnings" cargo build --release -p pulse-bridge
 
-Unit tests exercise backoff, duplicate USB identity with synthetic sysfs paths, invalid tty names, abstract notify datagrams, page hint expiry and existing protocol/source contracts. These do not assert actual USB reconnect or user-systemd watchdog behavior. No new crate dependency.
+Unit tests exercise backoff, duplicate USB identity with synthetic sysfs paths, invalid tty names, real same-UID cooperative lock contention/release using temporary files, abstract notify datagrams, page hint expiry and existing protocol/source contracts. These do not assert actual USB reconnect or user-systemd watchdog behavior. No new crate dependency.
 
 ## Operator commissioning (next gated step)
 
-The example unit is deploy/systemd/openrgd-pulse-bridge.service. It uses the specific existing Paky-01 prototype by-id and a dedicated binary path in the operator home. Do not install, start or enable from CI. First review SHA, actual sysfs/udev identity, USB permissions, free port (all owners), rootless manager availability and existing unit/binary inventory. Then explicitly stage the release binary and unit without overwriting another deployment. Validate the user unit with systemd-analyze verify in the actual host environment, daemon-reload, start only after approval. Never start alongside an existing manual Pulse client. A second managed command must fail lock acquisition even if the Pico is absent. Keep boot enablement and linger out of this initial qualification.
+The example unit is deploy/systemd/openrgd-pulse-bridge.service. It uses the specific existing Paky-01 prototype by-id and a dedicated binary path in the operator home. Do not install, start or enable from CI. First review SHA, actual sysfs/udev identity, USB permissions, free port (all owners), rootless manager availability and existing unit/binary inventory. The new mux-service-check command uses the same binding checks but never opens the CDC or creates the runtime lock; it does not establish exclusivity or permission to start. Then explicitly stage the release binary and unit without overwriting another deployment. Validate the user unit with systemd-analyze verify in the actual host environment, daemon-reload, start only after approval. Never start alongside an existing manual Pulse client. A second managed command must fail lock acquisition even if the Pico is absent. Keep boot enablement and linger out of this initial qualification.
 
 Acceptance:
 1. Start with Pico disconnected: active supervisor in waiting/retry, no other device opened.

@@ -285,7 +285,15 @@ pub(crate) fn run_session(
                 let view = match active {
                     Some(0) => "K1 idle",
                     Some(1) => "K2 idle",
-                    Some(PAGE_IMU) if ws.is_some() => "K3 WS connected",
+                    Some(PAGE_IMU) if ws.is_some() => {
+                        if last_imu_tx.is_some_and(|t| {
+                            now.saturating_duration_since(t) <= Duration::from_millis(800)
+                        }) {
+                            "K3 WS connected; recent IMU forward"
+                        } else {
+                            "K3 WS connected; no recent IMU forward"
+                        }
+                    }
                     Some(PAGE_IMU) => "K3 waiting for Console WS",
                     Some(PAGE_SYSTEM) => "K4 host sampling",
                     _ => "no valid page lease",
@@ -503,12 +511,34 @@ mod tests {
     fn managed_page_recovery_is_independent_of_data_source() {
         let start = Instant::now();
         let mut lease = PageLease::default();
-        assert!(!page_recovery_due(&lease, start, start + Duration::from_secs(9)));
-        assert!(page_recovery_due(&lease, start, start + Duration::from_secs(10)));
-        assert!(lease.observe(PageHint { sequence: 1, page: 0 }, start + Duration::from_secs(9)));
-        assert!(!page_recovery_due(&lease, start, start + Duration::from_secs(15)));
+        assert!(!page_recovery_due(
+            &lease,
+            start,
+            start + Duration::from_secs(9)
+        ));
+        assert!(page_recovery_due(
+            &lease,
+            start,
+            start + Duration::from_secs(10)
+        ));
+        assert!(lease.observe(
+            PageHint {
+                sequence: 1,
+                page: 0
+            },
+            start + Duration::from_secs(9)
+        ));
+        assert!(!page_recovery_due(
+            &lease,
+            start,
+            start + Duration::from_secs(15)
+        ));
         assert_eq!(lease.current(start + Duration::from_secs(15)), None);
-        assert!(page_recovery_due(&lease, start, start + Duration::from_secs(19)));
+        assert!(page_recovery_due(
+            &lease,
+            start,
+            start + Duration::from_secs(19)
+        ));
     }
 
     #[test]
