@@ -5,6 +5,7 @@
 
 pub mod imu_wire;
 pub mod system_wire;
+pub mod usb_identity;
 
 pub const FRAME_LEN: usize = 18;
 pub const VERSION: u8 = 1;

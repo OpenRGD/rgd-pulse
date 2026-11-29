@@ -1,7 +1,10 @@
 //! Opt-in Linux host service supervisor. No publisher/Console lifecycle,
 //! no sensor serial, no runtime command API, no hardware discovery grants.
 
-use crate::{mux_live, system_host};
+use crate::{
+    chronoscope_binding::{serial_from_path, Binding},
+    mux_live, system_host,
+};
 use serialport::{SerialPort, TTYPort};
 use std::{
     env,
@@ -128,10 +131,10 @@ fn prototype_descriptors(path: &Path) -> bool {
         && attr_matches(path, "product", "RGD Pulse Pico W prototype")
 }
 
-/// The frozen firmware has no unique USB serial number. Refuse ambiguity:
-/// exactly one ttyACM with this VID/PID and matching descriptors must exist.
-/// This verifies local binding, not cryptographic hardware identity.
-fn unique_prototype(sys_tty: &Path, expected: &str) -> Result<(), Box<dyn Error>> {
+/// Distinct identified Chronoscopes may coexist. Exactly one matching
+/// serial on this VID/PID must exist and belong to the expected tty.
+/// A legacy serial-less or different device never substitutes for it.
+fn unique_prototype(sys_tty: &Path, expected: &str, serial: &str) -> Result<(), Box<dyn Error>> {
     let mut count = 0;
     let mut expected_matches = false;
     for entry in fs::read_dir(sys_tty)? {
@@ -144,7 +147,7 @@ fn unique_prototype(sys_tty: &Path, expected: &str) -> Result<(), Box<dyn Error>
             continue;
         }
         let usb = usb_device(&entry.path())?;
-        if prototype_ids(&usb) {
+        if prototype_ids(&usb) && attr_matches(&usb, "serial", serial) {
             count += 1;
             expected_matches |= name == expected && prototype_descriptors(&usb);
         }
@@ -156,7 +159,8 @@ fn unique_prototype(sys_tty: &Path, expected: &str) -> Result<(), Box<dyn Error>
 }
 
 fn resolve_pico(path: &str) -> Result<(PathBuf, u64), Box<dyn Error>> {
-    if !mux_live::valid_pico_path(path) || !fs::symlink_metadata(path)?.file_type().is_symlink() {
+    let serial = serial_from_path(path).ok_or("exact identified Chronoscope by-id required")?;
+    if !fs::symlink_metadata(path)?.file_type().is_symlink() {
         return Err("exact OpenRGD Pico CDC by-id symlink required".into());
     }
     let resolved = fs::canonicalize(path)?;
@@ -165,7 +169,7 @@ fn resolve_pico(path: &str) -> Result<(PathBuf, u64), Box<dyn Error>> {
     if !meta.file_type().is_char_device() {
         return Err("Pico CDC is not a character device".into());
     }
-    unique_prototype(Path::new("/sys/class/tty"), name)?;
+    unique_prototype(Path::new("/sys/class/tty"), name, serial)?;
     Ok((resolved, meta.rdev()))
 }
 
@@ -253,8 +257,8 @@ fn validate_host(path: &str) -> Result<(), Box<dyn Error>> {
     if unsafe { libc::geteuid() } == 0 {
         return Err("managed Pulse Bridge must run as an unprivileged host user".into());
     }
-    if !mux_live::valid_pico_path(path) {
-        return Err("explicit Pico by-id required; no ttyUSB or guessed device".into());
+    if serial_from_path(path).is_none() {
+        return Err("identified Chronoscope by-id required; no legacy or guessed device".into());
     }
     // Reject known containers and validate host accounting before a USB open.
     let _ = system_host::host_snapshot(1)?;
@@ -264,19 +268,38 @@ fn validate_host(path: &str) -> Result<(), Box<dyn Error>> {
 
 /// Host-side readiness probe. Does not open any device or create a lock,
 /// and does not claim the port is free or a firmware handshake succeeded.
-pub fn preflight(path: &str) -> Result<(), Box<dyn Error>> {
+pub fn identity_check(path: &str) -> Result<(), Box<dyn Error>> {
     validate_host(path)?;
     let (resolved, _) = resolve_pico(path)?;
-    println!("PULSE MANAGED PREFLIGHT: read-only binding check");
+    println!("PULSE IDENTITY CHECK: descriptor match only; no enrollment");
     println!("PICO_CDC={}", resolved.display());
-    println!("USB_ID=c0de:cafe descriptors=matched unique_matching_tty=1");
-    println!("Runtime directory: private and owned");
-    println!("PASS binding only; verify CDC ownership and permissions before service start");
+    println!("HARDWARE_SERIAL={}", serial_from_path(path).unwrap());
+    println!("USB_ID=c0de:cafe descriptors=matched unique_matching_serial=1");
+    println!("PASS local identity only; no authentication or lifecycle authorization");
     Ok(())
 }
 
-pub fn run(path: &str) -> Result<(), Box<dyn Error>> {
-    validate_host(path)?;
+pub fn preflight(binding_file: &str) -> Result<(), Box<dyn Error>> {
+    let binding = Binding::load(Path::new(binding_file))?;
+    let path = binding.by_id();
+    identity_check(&path)?;
+    println!(
+        "ROBOT_ID={} PERIPHERAL_ID={}",
+        binding.robot_id, binding.peripheral_id
+    );
+    println!("BINDING_REF={}", binding.binding_ref());
+    println!(
+        "PASS configured local binding; verify CDC ownership and permissions before service start"
+    );
+    Ok(())
+}
+
+pub fn run(binding_file: &str) -> Result<(), Box<dyn Error>> {
+    // Load once at explicit process start. No automatic enrollment, runtime
+    // config edits, fallback to another device or remote rebind action.
+    let binding = Binding::load(Path::new(binding_file))?;
+    let path = binding.by_id();
+    validate_host(&path)?;
     let _lock = service_lock()?;
     install_stop_handlers()?;
     // READY means the supervisor is running, not that a Pico or robot is ready.
@@ -286,7 +309,7 @@ pub fn run(path: &str) -> Result<(), Box<dyn Error>> {
     let mut backoff = Backoff::new();
     while !stopping() {
         report("Checking exact Pico USB binding")?;
-        let (result, connected_for) = match open_pico(path) {
+        let (result, connected_for) = match open_pico(&path) {
             Ok(mut port) => {
                 let started = Instant::now();
                 let outcome = report("Pico opened; negotiating PULSE protocols")
@@ -358,11 +381,13 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_prototype_devices_fail_closed() {
+    fn distinct_serials_coexist_but_duplicate_or_wrong_identity_fails() {
         let root = env::temp_dir().join(format!("pulse-managed-fixture-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let ttys = root.join("tty");
         fs::create_dir(&ttys).unwrap();
+        let selected = "RGD-CS-0123456789abcdef";
+        let other = "RGD-CS-1123456789abcdef";
         for n in [0, 1] {
             let usb = root.join(format!("usb{n}"));
             fs::create_dir(&usb).unwrap();
@@ -370,15 +395,26 @@ mod tests {
             fs::write(usb.join("idProduct"), "cafe\n").unwrap();
             fs::write(usb.join("manufacturer"), "OpenRGD\n").unwrap();
             fs::write(usb.join("product"), "RGD Pulse Pico W prototype\n").unwrap();
+            fs::write(usb.join("serial"), if n == 0 { selected } else { other }).unwrap();
             let tty = ttys.join(format!("ttyACM{n}"));
             fs::create_dir(&tty).unwrap();
             std::os::unix::fs::symlink(&usb, tty.join("device")).unwrap();
             if n == 0 {
-                assert!(unique_prototype(&ttys, "ttyACM0").is_ok());
-                assert!(unique_prototype(&ttys, "ttyACM1").is_err());
+                assert!(unique_prototype(&ttys, "ttyACM0", selected).is_ok());
+                assert!(unique_prototype(&ttys, "ttyACM1", selected).is_err());
             }
         }
-        assert!(unique_prototype(&ttys, "ttyACM0").is_err());
+        assert!(unique_prototype(&ttys, "ttyACM0", selected).is_ok());
+        assert!(unique_prototype(&ttys, "ttyACM1", other).is_ok());
+        assert!(unique_prototype(&ttys, "ttyACM1", selected).is_err());
+        // Same VID/PID and serial on two devices must fail, not select first.
+        fs::write(root.join("usb1/serial"), selected).unwrap();
+        assert!(unique_prototype(&ttys, "ttyACM0", selected).is_err());
+        fs::remove_file(root.join("usb1/serial")).unwrap();
+        assert!(unique_prototype(&ttys, "ttyACM0", selected).is_ok());
+        assert!(unique_prototype(&ttys, "ttyACM1", other).is_err());
+        fs::write(root.join("usb0/product"), "not Chronoscope").unwrap();
+        assert!(unique_prototype(&ttys, "ttyACM0", selected).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 

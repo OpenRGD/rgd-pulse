@@ -13,6 +13,7 @@ use embassy_rp::{
     flash::{Blocking, Error as FlashError, Flash},
     peripherals::FLASH,
 };
+use pulse_protocol::usb_identity::{self, SERIAL_LEN, UID_LEN};
 use pulse_ui::{
     preferences::{Preferences, RECORD_LEN},
     preferences_journal::{
@@ -155,6 +156,19 @@ impl<'d> PreferencesStore<'d> {
             }
         }
         store
+    }
+
+    /// Read the supported flash UID before USB enumeration and any USB DMA.
+    /// This does not alter the preference journal or write/erase flash.
+    pub fn usb_serial(&mut self) -> Option<[u8; SERIAL_LEN]> {
+        if !usb_identity::supports_flash_uid(self.jedec_id) {
+            return None;
+        }
+        let mut first = [0; UID_LEN];
+        let mut second = [0xff; UID_LEN];
+        self.flash.blocking_unique_id(&mut first).ok()?;
+        self.flash.blocking_unique_id(&mut second).ok()?;
+        usb_identity::serial_from_reads(self.jedec_id, first, second)
     }
 
     pub fn restored(&self) -> Preferences {
