@@ -347,3 +347,31 @@ Opt-in `mux-bench` uses the same bridge loop, with per-page lease-window metrics
 Physical benchmark procedure: build the release bridge, start the existing sole bounded IMU publisher if necessary using its previously reviewed preflight, then confirm fresh Console data. With motor power off and exactly one identified free Pico CDC, run `target/release/pulse-bridge mux-bench "$PICO" 180` and keep each page K1, K2, K3 and K4 visible for at least 20 seconds (then return to K3). Let the session finish normally. Record PULSE PERF lines and final summary. K1/K2 windows must have no IMU/SYS forwarding or WS connect attempts; K3 must have fresh IMU forwarding with SYS=0; K4 must have SYS forwarding with IMU and WS connect attempts=0. Zero source rejects/connect failures are desired in a healthy run; a source outage is a separate test. No arbitrary CPU threshold is declared before measuring. Note measurement overhead and scheduling effects, compare with the previous preliminary debug-build snapshot only descriptively. Long-running managed-service endurance belongs to 0.4C.
 
 Pending physical gates: measured page windows, post-stop Console GET, LCD color/geometry observation, reconciliation of existing UF2 guard/backup evidence; real Console outage not required on the live shared stack for the synthetic WS test. Keep PRs Draft, no merges or hardware/service changes.
+
+## PULSE-0.4B.3 — Physical release-build profiling — 29 Nov 2026
+
+**PASS — adaptive forwarding and observed low bridge resource use; partial coverage of planned dwell-duration gate.** The operator ran the optimized 0.4B.3 `mux-bench` on Paky-01's physical mini-PC with the Chronoscope and the existing temporary IMU publisher. The source candidate is `8e2f929eed224377916e0b45998365b518d780e0` (previous update/build procedure; the supplied bench transcript does not independently include a Git HEAD or binary digest).
+
+Preflight: `FRESH_CONSOLE_OBSERVATION`, sequence 112, age 149 ms. PULSE/1 HELLO, IMU-1 PROBE/ACK and SYS-1 PROBE/ACK all passed. The nominal 180-second bench ended normally and produced eight closed profiling windows and a complete mux summary.
+
+### Physical measurements
+
+| Page | Visits | Wall ms | CPU ms | Weighted CPU % of one core | Boundary RSS KiB min–max | IMU | SYS | WS received | WS connect attempts | Rejected |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| K1 | 1 | 2802 | 2.727 | 0.0973 | 2656–2656 | 0 | 0 | 0 | 0 | 0 |
+| K2 | 2 | 8076 | 6.757 | 0.0837 | 2656–2656 | 0 | 0 | 0 | 0 | 0 |
+| K3 | 3 | 121425 | 147.759 | 0.1217 | 2496–2664 | 549 | 0 | 1068 | 3 | 0 |
+| K4 | 2 | 47803 | 62.662 | 0.1311 | 2496–2660 | 0 | 47 | 0 | 0 | 0 |
+| Total | 8 | 180106 | 219.905 | 0.1221 | 2496–2664 | 549 | 47 | 1068 | 3 | 0 |
+
+CPU percentages are derived as 100 × summed process CPU ms / summed window wall ms, not unweighted averages of individual percentages. The eight rounded wall intervals sum to 180.106s. Boundary RSS is approximately 2.44–2.60 MiB, not peak RSS or PSS. These are bridge-process measurements only; neither the publisher nor Console/container load is included. This is an optimized release bench, so the earlier debug-build 0.3%/3864 KiB lifetime snapshot is not a controlled before/after comparison.
+
+```text
+PULSE MUX SUMMARY: IMU forwarded=549 SYS forwarded=47 rejected=0 K3_visits=3 K3_empty=0 WS_imu_received=1068 WS_connect_failures=0 WS_disconnects=0 (source-only)
+```
+
+All per-window counts sum exactly to the corresponding session totals. K1/K2 had no IMU/SYS forwarding or WS attempts; K3 had only accepted IMU forwarding; K4 had only SYSTEM forwarding. All three K3 visits forwarded observations. No rejected samples, unexpected WS disconnects or failed WS connections were logged. Physical interaction was reported correct by the operator. The SYS rate was about 0.983 samples/s over K4 windows; IMU forwarding averaged 4.52 samples/s across K3 wall time (first window 5.16/s, final window 4.04/s). The publisher was started with a 180s operating duration rather than 600s, before the benchmark began. Earlier expiry during the final K3 visit is plausible but is not proven by this trace; do not infer packet loss or reduced hardware sensor rate from these averages. Forwarded counts are host writes, not per-sample Pico ACKs.
+
+**Remaining measurement gate:** K1 had only 2.802s, K2 8.076s total over two short visits; neither satisfies the planned >=20s continuous per-page dwell. K3 and K4 each have a qualifying window. A focused repeat holding K1 and K2 for >=25s each with the publisher already off can complete idle-page dwell evidence without repeating the live-IMU acceptance. Do not claim equal-duration controlled A/B savings or unattended endurance based on this run. Actual deployed WS outage/recovery is separate from successful resubscription on page entry; the offline loopback test remains the verified failure/recovery test.
+
+**Disposition:** document the successful physical 0.4B.3 functional bench now. Keep the short idle-page dwell, post-stop Console GET, separate LCD and existing UF2/journal evidence reconciliation explicit before repository consolidation. No new source, firmware, service, flash, or merge. Long-running service endurance remains 0.4C.
