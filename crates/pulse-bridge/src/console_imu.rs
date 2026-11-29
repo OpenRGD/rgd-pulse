@@ -16,6 +16,7 @@ use pulse_ui::imu::{
 };
 use serde::Deserialize;
 
+#[cfg(test)]
 pub const REST_LATEST_URL: &str = "http://127.0.0.1:8088/api/v1/robots/paky-01/imu";
 pub const WS_STREAM_URL: &str = "ws://127.0.0.1:8088/api/v1/stream?robot_id=paky-01";
 pub const CONSOLE_READ_SCHEMA: &str = "console.imu.v0.1-candidate";
@@ -62,7 +63,6 @@ struct ConsoleSample {
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Rejection {
-    NotImu,
     InvalidJson,
     WrongSchema,
     WrongSource,
@@ -221,6 +221,7 @@ pub fn parse_stream_frame(
 
 /// Strict parser for the documented read-only REST latest endpoint
 /// (null means no fresh observation according to Console's 3s TTL).
+#[cfg(test)]
 pub fn parse_rest_latest(
     json: &str,
     now_host_monotonic_ns: u64,

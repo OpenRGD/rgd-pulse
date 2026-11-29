@@ -15,10 +15,16 @@
 | PULSE-0.2E (superseded) | Persistent per-device applied skin/last page | Implemented and physically verified in 0.3C two-sector CRC journal. Richer visual packaging and host preference synchronization remain future reviewed work. |
 | PULSE-0.3B | Console WS -> Rust Pulse Bridge -> USB PULSE/IMU-1 -> K3 real IMU sensor-frame values | **Physical PASS 2026-10-27** on 0.3C Pico: PULSE/1 HELLO, PULSE/IMU-1 PROBE/ACK, real K3 readings and RAW→STALE on publisher stop. Console null-after-TTL and end-run counts not separately captured; sensor axes remain uncalibrated. |
 | PULSE-0.3C | Pico skin/last-K-page persistence (2×4KiB CRC flash journal), on-device PREFS/LCD diagnostics, default X=1 Y=2 | **Physical PASS 2026-10-27**: Italia+K3 restored; LCD/colours clean; 100/100 synthetic USB ACK with 0 unexpected. IMU source integration is a separate PULSE-0.3B acceptance. |
-| PULSE-0.2F (remaining) | Other real telemetry adapters | Paky-01 IMU K3 fan-out delivered by 0.3B/0.3C. K1 SOMATIC, K2 Chronons and K4 SYSTEM source adapters still require separate review. |
-| PULSE-0.4A (Draft PR #12) | K4 host Ubuntu uptime + RAM, Console /healthz status via PULSE/SYS-1 | Source-only candidate; CI and physical Pico bench independently required; CAN/motor/power N/A and no concurrent imu-live/system-live. |
-| PULSE-0.4B (planned) | One host-owned, multiplexed USB CDC bridge for K3 IMU + K4 SYSTEM | No duplicate Pico/WIT serial owners, separate freshness, legacy PULSE/1 regression, real operator acceptance. |
-| PULSE-0.4C (planned) | Additional approved robot telemetry sources | Only real source-backed CAN/motor/power metrics; all unsupported values stay N/A, no robot control. |
+| PULSE-0.2F (remaining) | Other real telemetry adapters | K3 IMU delivered in 0.3B/0.3C; K4 Linux in 0.4A/0.4B. Real K1 SOMATIC, K2 Chronons and unsupported CAN/motor/power sources still require separate review. |
+| PULSE-0.4A (PR #12) | K4 host Ubuntu uptime + RAM, Console /healthz status via PULSE/SYS-1 | Physical functional PASS; independent K4 timed stale and historical flash evidence remain distinct. |
+| PULSE-0.4B.1 (PR #13) | One adaptive K3/K4 USB CDC owner, source diagnostics | Physical K3/K4, 20/20 and 100/100 legacy ACK PASS. |
+| PULSE-0.4B.2 | Source recovery, loss and preferences | Physical RAW→STALE→NO FEED, Italia/K4 cold boot PASS. |
+| PULSE-0.4B.3 | Warning-free release, opt-in per-page profiling, bounded loopback recovery | 113 Rust + 6 Python tests; live and idle physical dwell PASS. Actual Console outage recovery remains separate. |
+| PULSE-0.4B.4 | Consolidation and source release candidate | [Pinned source and acceptance disposition](RELEASE-PULSE-0.4B-RC.md); prepare #12 → #13, #14 independent documentation. No automatic merge or flash. |
+| PULSE-0.4C (planned) | Opt-in permanent host bridge service | One CDC owner, bounded retries/backoff, graceful stop, real reconnect and endurance, no publisher lifecycle duplication. |
+| PULSE-0.5A (planned) | K2 CHRONONS | Verified History/Chronograf receipts only, no invented Chronons or RI-ref promotion. |
+| PULSE-0.6A (planned) | K1 SOMATIC | Source-backed runtime progress/timing, no control-loop blocking or inferred safety. |
+| Additional telemetry (deferred) | Real CAN/motor/power status | Separate approved source contracts only; unsupported fields remain N/A. |
 
 ## Skin engine design gate (2026-10-24)
 

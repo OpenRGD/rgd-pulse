@@ -1,6 +1,6 @@
 # OpenRGD Pulse & Chronoscope
 
-**PULSE-0.3C — physically accepted observation-only Chronoscope (Paky-01, 2026-10-27).** Features and hardware baseline are frozen; see [release acceptance and freeze](docs/RELEASE-PULSE-0.3C.md). K3 displays real, uncalibrated IMU sensor-frame data, and no screen controls robot motion.
+**PULSE-0.4B — physically exercised source release candidate (Paky-01, 2026-11-29).** K3 IMU, K4 SYSTEM, one adaptive USB CDC bridge, source-loss recovery, cold-boot preferences and per-page resource measurements passed their functional benches. See [0.4B consolidation and release gates](docs/RELEASE-PULSE-0.4B-RC.md). The earlier [0.3C physically accepted source freeze](docs/RELEASE-PULSE-0.3C.md) remains the rollback reference. No certified binary release, permanent service or robot motion authority.
 
 This repository separates the RP2040/Pico W device firmware from host-side telemetry and hardware-specific robot inventories. **It is not a safety controller, an E-stop, or a motor driver.**
 
@@ -13,19 +13,20 @@ Paky-01 IMU / 1 existing exclusive WIT reader
           |
   OpenRGD Console localhost:8088  (NOT user-authenticated WS)
           |  console.v1 type=imu / console.imu.v0.1-candidate
-     pulse-bridge imu-live (strict source validation)
-          |  USB CDC PULSE/IMU-1 Probe/ACK + 56-byte sensor frames
+     pulse-bridge mux-live (K3 only while visible)
+          |  K4: Linux /proc + fixed loopback Console /healthz
+          |  One USB CDC: PULSE/IMU-1 + PULSE/SYS-1
           |  Existing PULSE/1 DEMO/ACK remains independent
-       Pico W / K3 RAW SENSOR XYZ, age / STALE, YAW* UNCAL
+       Pico W / K3 RAW/STALE, YAW* UNCAL / K4 Linux status
           |
   4 Chronoscope pages / skins / Color Lab ST7735S 0x68+INVOFF
 ```
 
 * `crates/pulse-protocol`: `no_std` fixed-size binary telemetry frame v1, CRC-16/CCITT-FALSE.
 * `crates/pulse-core`: host-side link and loop-progress observer with tests.
-* `crates/pulse-bridge`: synthetic demo/USB CDC regression and verified same-host Console IMU read-only WS→Pico bridge. No real Somatic Runtime integration.
+* `crates/pulse-bridge`: synthetic demo/USB CRC regression, same-host Console IMU and Linux status read-only adapters, adaptive `mux-live` and optional `mux-bench`. No real Somatic Runtime integration.
 * `crates/pulse-ui`: `no_std` four-screen navigation and focus/zoom, physically accepted joystick GPIO map, accelerated hold repeat, local K2+K3 Settings and stable visual skin manifests, all host-tested.
-* `firmware/pico-w`: Embassy Rust, SPI0 ST7735S landscape 128x128 display; real K3 IMU RAW/STALE sensor readout plus K1/K2/K4 DEMO or unknown, versioned USB CDC, 8KiB preference journal.
+* `firmware/pico-w`: Embassy Rust, SPI0 ST7735S landscape 128x128 display; real K3 IMU RAW/STALE sensor readout and K4 Linux host status; K1/K2 and unsupported metrics remain DEMO or unknown, versioned USB CDC, 8KiB preference journal.
 * `hardware/boards/`: verified vendor pin mappings, revision and limitations.
 
 ## Host-side quick start
@@ -80,7 +81,7 @@ cargo run -p pulse-bridge -- imu-live "$PICO_PORT" 30
 
 ## Planned waves
 
-PULSE-0.1A through 0.3C have been consolidated to main; the source baseline is frozen on `release/pulse-0.3c-physical-20261027`. Next separately reviewed waves: read-only K4 SYSTEM host/peripheral health, then K1 SOMATIC and K2 CHRONONS when real source adapters exist. Canonical contract promotion and module registration remain separate reviews.
+PULSE-0.1A through 0.3C were consolidated to main and frozen on `release/pulse-0.3c-physical-20261027`. 0.4A/0.4B are now physically exercised and prepared for consolidation, not yet merged at the date of this candidate. Next: 0.4C opt-in permanent bridge lifecycle and resilience; then 0.5 K2 CHRONONS and 0.6 K1 SOMATIC only with real approved source contracts. Canonical contract promotion, manifest capability registration and additional hardware telemetry remain separate reviews.
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) and [hardware/boards/seengreat-pico-144-rev12.md](hardware/boards/seengreat-pico-144-rev12.md).
 
@@ -90,7 +91,7 @@ The Chronoscope can now **restore the applied skin and last K1–K4 page from an
 
 **Physical hardware PASS:** operator restored Italia + K3 IMU after full power removal and after the final update; the LCD boots perfectly aligned at X=1/Y=2 and with validated colors. USB CDC recorded 100/100 CRC ACK and zero unexpected frames, plus the live IMU/STALE behavior. See [release evidence](docs/RELEASE-PULSE-0.3C.md), [0.3C persistence bench](docs/PULSE-0.3C-PERSISTENT-PREFERENCES-BENCH.md) and `scripts/check-pulse-uf2-prefs.py` before any reflash. This uses the last 8KiB of the verified 2MiB RP2040 flash; never use on an unknown board/flash chip, RP2350 or a mass-erase recovery routine if preferences must be preserved.
 
-## PULSE-0.4A (draft): source-backed K4 SYSTEM host telemetry
+## PULSE-0.4A: source-backed K4 SYSTEM host telemetry (historical development wave)
 
 Development continues only on the new feature branch; the accepted 0.3C
 firmware/source freeze remains unchanged.
@@ -111,7 +112,35 @@ The separate system-live CLI can forward these snapshots to an explicitly
 identified Pico CDC **only after 0.4A firmware is built, CI-green and
 physically accepted**. It cannot run simultaneously with the existing
 imu-live or serial-demo processes because they each own the same Pico CDC
-device. Combined K3+K4 streaming requires a later single multiplexed bridge.
+device. The 0.4B adaptive multiplexed bridge supersedes the separate live clients for combined K3/K4 display use.
 No CAN, WIT serial, power sensors, motor authority or remote control exists.
 
 See [PULSE-0.4A K4 source, transport and physical bench](docs/PULSE-0.4A-K4-SYSTEM-READONLY.md).
+
+## PULSE-0.4B: adaptive, bounded K3/K4 bridge
+
+On the actual physical Linux host, with motors unpowered, use only the exact
+reviewed Pico CDC by-id device and one serial client at a time. The existing
+IMU publisher is a separate owner; Pulse does not start or stop it.
+
+```sh
+cargo test --workspace
+cargo fmt --all -- --check
+RUSTFLAGS="-D warnings" cargo build --release -p pulse-bridge
+# After verifying the device identity and exclusive ownership:
+target/release/pulse-bridge mux-live "$PICO_PORT" 120
+# Optional separate session, never concurrent:
+target/release/pulse-bridge mux-bench "$PICO_PORT" 180
+```
+
+K1/K2 require neither host source stream, K3 subscribes to Console only
+while visible (up to 10 Hz forwarding), K4 samples local Linux at up to
+1 Hz. A missing IMU source never becomes fabricated data. Page hints are
+read-only observations, not remote navigation. The physical 29 Nov release
+bench measured about 0.122% of one CPU core and 2.44–2.60 MiB boundary RSS
+for the bridge, with all four continuous dwell gates satisfied across two
+runs. This is not a whole-stack, matched before/after or endurance benchmark.
+
+See [physical acceptance](docs/PULSE-0.4B-ADAPTIVE-MULTIPLEX.md) and
+[consolidation gates](docs/RELEASE-PULSE-0.4B-RC.md). No flash or service
+installation is required for this source review. No RI runtime dependency.

@@ -2,6 +2,8 @@
 
 **PULSE-0.3C — PHYSICALLY VERIFIED OBSERVATION-ONLY BASELINE (2026-10-27).** Display geometry X=1/Y=2, fixed NORM/BGR startup, K1–K4, joystick, four skins with persisted applied skin/K page, synthetic 100/100 USB CRC ACK, and real IMU on K3 with publisher-stop STALE were accepted on Paky-01. See [release freeze and scope](../../docs/RELEASE-PULSE-0.3C.md). No actuator or safety-control functions.
 
+**0.4B candidate update (2026-11-29):** the current Pico path supports adaptive K3/K4 multiplex and physical Italia/K4 retention; see [candidate release gates](../../docs/RELEASE-PULSE-0.4B-RC.md). The historical 0.3C observations below remain specific to that freeze. No firmware source changes in 0.4B.4.
+
 ## Hardware
 
 - Raspberry Pi Pico W (RP2040), Seengreat PICO-1.44inch-LCD-Display Rev 1.2.
@@ -17,7 +19,7 @@
 | K1 | SOMATIC, shows actual-loop **unavailable** until adapter exists |
 | K2 | CHRONONS, DEMO-only timeline, joystick click opens selected event |
 | K3 | IMU: physical uncalibrated sensor axes RAW/STALE via Console→Pulse Bridge; DEMO-only chart in focus; N/A when no source |
-| K4 | SYSTEM, BHL-reference **22 CFG** plus unknown observed motors, CAN and voltage |
+| K4 | SYSTEM: 0.4B Linux RAM/uptime and Console process health via SYS-1; observed motors, CAN and drive voltage remain N/A |
 | Joystick UP/DOWN | Browse an item/metric |
 | Joystick LEFT/RIGHT | Change history window / filter / section |
 | Joystick CLICK | Focus/detail ON or OFF |

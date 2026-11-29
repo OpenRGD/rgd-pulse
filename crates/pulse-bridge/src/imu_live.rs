@@ -7,7 +7,7 @@
 //! Commands on Pico USB carry ONLY sensor observations/capability probes.
 //! No CAN, motor, calibration or actuator messages are defined here.
 
-use crate::console_imu::{self, Rejection, StreamGuard, WS_STREAM_URL};
+use crate::console_imu::{self, StreamGuard, WS_STREAM_URL};
 use pulse_protocol::{
     imu_wire::{self, Decoder as ImuDecoder, Frame as ImuFrame},
     Kind as PulseKind, StreamDecoder as PulseDecoder,
@@ -16,16 +16,18 @@ use pulse_ui::imu::Origin;
 use serialport::SerialPort;
 use std::{
     error::Error,
-    io::{self, Read, Write},
+    io::{self, Write},
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream},
     thread,
     time::{Duration, Instant},
 };
-use tungstenite::{stream::MaybeTlsStream, Message};
+use tungstenite::Message;
 
 const MAX_TX_RATE_HZ: u64 = 10;
 const MIN_TX_INTERVAL: Duration = Duration::from_millis(100);
 const SERIAL_TIMEOUT: Duration = Duration::from_millis(80);
 const WS_TIMEOUT: Duration = Duration::from_millis(150);
+const WS_HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(350);
 const PROTOTYPE_BOARD_ID: u32 = 1;
 
 /// clock_gettime(CLOCK_MONOTONIC) shares the clock domain with Python
@@ -51,7 +53,7 @@ pub fn host_monotonic_ns() -> io::Result<u64> {
         .saturating_add(ts.tv_nsec as u64))
 }
 
-fn expect_pico_hello(port: &mut dyn SerialPort) -> Result<(), Box<dyn Error>> {
+pub(crate) fn expect_pico_hello(port: &mut dyn SerialPort) -> Result<(), Box<dyn Error>> {
     port.write_data_terminal_ready(false)?;
     thread::sleep(Duration::from_millis(300));
     port.write_data_terminal_ready(true)?;
@@ -80,7 +82,7 @@ fn expect_pico_hello(port: &mut dyn SerialPort) -> Result<(), Box<dyn Error>> {
     Err("Pico PULSE/1 HELLO missing: abort IMU subscription without sending sensor data".into())
 }
 
-fn require_imu_capability(port: &mut dyn SerialPort) -> Result<(), Box<dyn Error>> {
+pub(crate) fn require_imu_capability(port: &mut dyn SerialPort) -> Result<(), Box<dyn Error>> {
     port.write_all(&imu_wire::encode(ImuFrame::Probe))?;
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut decoder = ImuDecoder::new();
@@ -108,13 +110,25 @@ fn require_imu_capability(port: &mut dyn SerialPort) -> Result<(), Box<dyn Error
 
 /// Uses a fixed local WS endpoint only; never accepts arbitrary URLs to
 /// avoid SSRF/network disclosure and accidental LAN gateway exposure.
-fn connect_console(
-) -> Result<tungstenite::WebSocket<MaybeTlsStream<std::net::TcpStream>>, Box<dyn Error>> {
-    let (mut socket, _) = tungstenite::connect(WS_STREAM_URL)?;
-    match socket.get_mut() {
-        MaybeTlsStream::Plain(stream) => stream.set_read_timeout(Some(WS_TIMEOUT))?,
-        _ => return Err("unexpected remote/TLS stream; only loopback WS is allowed".into()),
+pub(crate) fn connect_console() -> Result<tungstenite::WebSocket<TcpStream>, Box<dyn Error>> {
+    connect_loopback(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 8088)))
+}
+
+// Use a fixed transport endpoint, not DNS or HTTP redirect following.
+// Install I/O timeouts before HTTP upgrade, so a silent local peer cannot
+// block the Pico indefinitely. These are per-I/O timeouts, not an absolute
+// deadline against a deliberately slow, hostile local process.
+fn connect_loopback(addr: SocketAddr) -> Result<tungstenite::WebSocket<TcpStream>, Box<dyn Error>> {
+    if !addr.ip().is_loopback() {
+        return Err("only loopback Console transport is allowed".into());
     }
+    let stream = TcpStream::connect_timeout(&addr, WS_HANDSHAKE_TIMEOUT)?;
+    stream.set_read_timeout(Some(WS_HANDSHAKE_TIMEOUT))?;
+    stream.set_write_timeout(Some(WS_HANDSHAKE_TIMEOUT))?;
+    let (mut socket, _) = tungstenite::client(WS_STREAM_URL, stream)
+        .map_err(|_| "local Console WebSocket upgrade failed")?;
+    socket.get_mut().set_read_timeout(Some(WS_TIMEOUT))?;
+    socket.get_mut().set_write_timeout(Some(WS_TIMEOUT))?;
     Ok(socket)
 }
 
@@ -206,7 +220,6 @@ pub fn run(serial_by_id: &str, seconds: u64) -> Result<(), Box<dyn Error>> {
                             report_sample(&sample, sent);
                         }
                     }
-                    Err(Rejection::NotImu) => ignored = ignored.saturating_add(1),
                     Err(e) => {
                         rejected = rejected.saturating_add(1);
                         if rejected <= 3 {
@@ -256,6 +269,46 @@ mod tests {
             console_imu::REST_LATEST_URL,
             "http://127.0.0.1:8088/api/v1/robots/paky-01/imu"
         );
+    }
+
+    #[test]
+    fn silent_upgrade_fails_and_new_loopback_connection_can_recover() {
+        use std::net::TcpListener;
+        use std::sync::mpsc;
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (release, wait) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let (silent, _) = listener.accept().unwrap();
+            // Hold a connection open without replying to the upgrade.
+            wait.recv_timeout(Duration::from_secs(3)).unwrap();
+            drop(silent);
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut ws = tungstenite::accept(stream).unwrap();
+            ws.send(Message::Text("fixture-only".into())).unwrap();
+        });
+
+        let start = Instant::now();
+        let first = connect_loopback(addr);
+        release.send(()).unwrap();
+        assert!(first.is_err());
+        assert!(start.elapsed() < Duration::from_secs(3));
+        let mut ws = connect_loopback(addr).unwrap();
+        assert_eq!(ws.read().unwrap(), Message::Text("fixture-only".into()));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn non_loopback_is_rejected_without_connecting() {
+        let addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 8088));
+        assert!(connect_loopback(addr).is_err());
     }
 
     #[test]
