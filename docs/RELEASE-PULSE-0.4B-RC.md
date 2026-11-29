@@ -1,6 +1,6 @@
 # PULSE-0.4B.4 — Repository consolidation / source release candidate
 
-**Review:** 2026-11-29. **Disposition: GO for source consolidation preparation; HOLD final release promotion and automatic merge pending operator review of residual gates.** Observation-only physical prototype, not an unattended service or signed/reproducible binary release.
+**Review:** 2026-11-29. **Disposition: physical functional and local build/file acceptance complete; GO recommendation for source consolidation, pending explicit operator merge authorization and exact-head CI.** Observation-only physical prototype, not an unattended service or signed/reproducible binary release.
 
 ## Exact source references
 
@@ -30,9 +30,9 @@ Git comparisons: main → #12 is 18 commits ahead/0 behind; #12 → #13 is 26 ah
 | Performance | Physical release 180s + 90s normal exit; all page dwell windows >=20s across runs. Live bench 219.905ms process CPU / 180.106s (~0.1221% one core), RSS boundaries 2496–2664 KiB; idle K1 47.086s / 0.081%, K2 37.782s / 0.078%, RSS 2648 KiB |
 | Host source quality | 113 Rust + 6 Python tests PASS, rustfmt and warning-free release build PASS on 0.4B.3 |
 | Console loopback reconnect | Synthetic silent-handshake failure then successful upgrade PASS; actual deployed outage/automatic recovery not exercised |
-| Historical flash evidence | 0.3C local UF2 guard and read-only journal evidence documented; 0.4B historic local UF2/backup/flash log and installed image digest NOT available for verification |
+| Historical flash evidence | Offline decoder PASS for three operator-reported 8192-byte backups; named pre-0.4A and pre-0.4B files have identical SHA-256 and nine valid records each, zero invalid. Historical full flash transcript and installed-image digest remain unverified. |
 | Current local build-only UF2 | PASS (operator transcript, 29 Nov): exact RC1 source, 221 UF2 blocks below 0x101FE000; file SHA-256 recorded below |
-| Other visual/freshness checks | Current cold-boot LCD color/geometry not separately reported; independent post-stop GET and exact transition timing not measured; no K4 timed sender-pause claim |
+| Other visual/freshness checks | Operator visual LCD/color/border PASS, independent post-stop Console GET JSON null PASS. Numeric offsets, exact stale/TTL transition timing and independent K4 timed sender-pause remain unmeasured. |
 | Long-running service | Deferred to 0.4C: reconnect/endurance/managed lifecycle; not a prerequisite to document bounded physical function, required before unattended activation |
 
 Source: [0.4A bench](PULSE-0.4A-K4-SYSTEM-READONLY.md), [0.4B bench](PULSE-0.4B-ADAPTIVE-MULTIPLEX.md), [0.3C freeze](RELEASE-PULSE-0.3C.md). The raw 120s log SHA-256 was rechecked during review against the supplied file: e82a9709a4ee9947d0eac0bb20c2619120dab1c7d514b5b4163937178ec6faa2. It contains 56 sampled ages, min/median/max 1/4/237 ms. No raw personal host paths are republished.
@@ -108,3 +108,17 @@ The digest is **operator-reported for the generated local UF2 file**, not an ind
 The last two filenames correspond to the previously missing 0.4A/0.4B pre-flash backup evidence. Existence and size are confirmed by the supplied listing; contents, CRC-valid record counts, and digests are not yet verified. Filename timestamps are not independent proof of the capture sequence. Next, inspect the two identified dumps with the existing read-only decoder and record SHA-256 and restore targets. Do not read or write the Pico, enter BOOTSEL, or alter the backups. The current installed-image digest remains unknown; no signed/reproducible binary release is claimed.
 
 The frozen RC1 reference remains unchanged. This evidence-only update is on PR #13. Actual deployed outage/recovery and endurance remain separate 0.4C qualification. Final source merge requires explicit authorization after the residual evidence review.
+
+## Historical preference backups — offline decoder acceptance, 29 November 2026
+
+**PASS (operator-reported, read-only file audit):** all three identified backups were read through the existing `scripts/inspect-pulse-preferences-dump.py` decoder, with a successful command exit. No device connection, new backup, file modification or flash operation was requested.
+
+| File | Bytes | Erased pages | Valid records | Invalid/non-record pages | Latest valid restore target | SHA-256 |
+|---|---:|---:|---:|---:|---|---|
+| `pulse-prefs-20261027T060726Z.bin` | 8192 | 27 | 5 | 0 | seq 5, sector 0 slot 4, Italia / K2 CHRONONS | `478cb8f8eaa2952f402f901e24c4ba0c9262cafe81163a13cd16e0769ac7a3cc` |
+| `pulse-prefs-before-04a-20261121T162401Z.bin` | 8192 | 23 | 9 | 0 | seq 9, sector 0 slot 8, Italia / K4 SYSTEM | `f14fac1b49f5d1995b180a655533021ece348173546d6fb70fe0e7c82526f9e5` |
+| `pulse-prefs-before-04b-20261122T100520Z.bin` | 8192 | 23 | 9 | 0 | seq 9, sector 0 slot 8, Italia / K4 SYSTEM | `f14fac1b49f5d1995b180a655533021ece348173546d6fb70fe0e7c82526f9e5` |
+
+The last two reported SHA-256 values are identical. Both files have the same decoded valid record count, erased-page count, and restore target, consistent with journal preservation during the 0.4A→0.4B progression. Identical file digests do not independently prove the acquisition sequence, separate captures, or the installed firmware contents. All three dumps were validated using the existing format/CRC decoder; no raw dump or local username/path was republished. The 29 Nov operator cold boot independently confirmed physical Italia/K4 restoration. The October dump is a later journal state (seq 5, Italia/K2) than the earlier seq 4 Italia/K3 observation in the historical 0.3C acceptance record; these observations do not conflict.
+
+**Current consolidation disposition:** functional physical acceptance, continuous page dwell, warning-free host build, local RC1 UF2 address guard, backup decoder audit, Console no-source GET, and operator visual LCD checks are complete. Recommend consolidating the bounded observation-only source baseline via the planned #12 → retarget #13 → #13, then independently approved #14 documentation review, after exact-head CI and explicit operator approval. Do not promote the source candidate as a signed, byte-reproducible, or independently read-back firmware binary. The frozen RC1 and 0.3C refs stay unchanged. Record residual limitations rather than repeating destructive hardware operations: historical full flash transcript and installed image hash, dependency lock/toolchain completeness, exact timing and K4 sender-pause measurement, matched before/after comparison only if quantitative savings are claimed, and the two nonfatal embedded warnings. Actual shared Console outage/reconnect, unattended supervision, graceful service stop and endurance remain required for 0.4C deployment qualification, not passed by these bounded benches. No runtime code, firmware, service, canonical RI contract, or merge change in this evidence update.
