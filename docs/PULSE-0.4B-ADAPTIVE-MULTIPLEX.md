@@ -85,7 +85,8 @@ Do **not** flash until host + Pico CI, UF2 protection and physical device identi
 - [ ] Local UF2 address map below `0x101FE000`.
 - [ ] Per-page CPU/memory and fd baselines measured separately; preliminary single mux-live process snapshot: 0.3% CPU, 3864 KiB RSS (22 Nov). No publisher comparison yet.
 - [x] Physical K1↔K4 page hints and real K4 Linux RAM/uptime/Console in one Pico CDC process (22 Nov). K3 **WebSocket subscription only** verified; no forwarded IMU sample line in supplied logs.
-- [ ] Disconnected/STALE regressions and PULSE/1 20/20+100/100 CRC ACK.
+- [x] PULSE/1 sequential 20/20 + 100/100 CRC ACK (29 Nov; all sequences/values checked, zero unexpected).
+- [ ] Disconnected/STALE regressions under controlled source loss on 0.4B.
 - [ ] No motor/CAN commands, no container-as-host metrics, no untrusted "healthy robot" claims.
 
 ## Future always-on deployment
@@ -233,3 +234,49 @@ or one short mux session.
 **Reality Ingress note:** [Pulse PR #14](https://github.com/OpenRGD/rgd-pulse/pull/14)
 is coordination-only and does not alter this real IMU flow. RI evidence
 refs cannot be promoted to K3 physical samples or History/Chronons.
+
+
+## PULSE-0.4B.1 — Physical multiplex and legacy USB acceptance — 29 Nov 2026
+
+**PASS — operator's Paky-01 mini-PC / physical Chronoscope, bounded 120-second mux session followed by two sequential legacy USB sessions.** The operator updated the host checkout to the 0.4B.1 candidate (expected source SHA `2cdc688dd4d6a9a5e5fcb0ccbc3a9cfcffff84da`) and ran its offline Python tests (6/6 PASS). Firmware was not reflashed for the host diagnostics patch. The log does not itself include a git HEAD or installed binary hash, so source identity is based on the documented update procedure and operator report.
+
+The prior host check found the user-level managed IMU unit not installed, no manually running IMU publisher and no fresh Console source. The operator reactivated the existing bounded exclusive Paky-01 publisher following hardware/token/owner checks; no new service installation or new reader was requested. Preflight then returned:
+
+```text
+IMU_CONSOLE_STATUS=FRESH_CONSOLE_OBSERVATION
+sequence=216 host_observation_age_ms=99
+K3 SOURCE READY: Console has a fresh claimed physical sensor observation.
+```
+
+The supplied report is named `pulse-mux-0.4b-20261129T033857Z.log`, SHA-256 `e82a9709a4ee9947d0eac0bb20c2619120dab1c7d514b5b4163937178ec6faa2`. Only relevant aggregate data and redacted excerpts are retained here; do not publish the raw local log containing host paths.
+
+```text
+PULSE/1 HELLO OK
+PULSE/IMU-1 PROBE/ACK OK
+PULSE/SYS-1 PROBE/ACK OK
+PICO VIEW = K3
+Console read-only WS connected (K3 visible; awaiting physical samples)
+K3 IMU #1 seq=618 age=186ms RAW / YAW_UNCAL
+K3 IMU #2 seq=619 age=79ms RAW / YAW_UNCAL
+K3 IMU #3 seq=621 age=4ms RAW / YAW_UNCAL
+...
+PICO VIEW = K4
+K4 HOST #1 uptime=578589s RAM=49% Console /healthz=OK
+...
+PULSE MUX SUMMARY: IMU forwarded=539 SYS forwarded=7 rejected=0 K3_visits=5 K3_empty=0 WS_imu_received=1037 WS_connect_failures=0 (source-only)
+PULSE ACK SUMMARY: 20/20 confirmed, 0 unexpected frames
+PULSE ACK SUMMARY: 100/100 confirmed, 0 unexpected frames
+```
+
+Review of every ACK in both serial-demo sections confirmed all 120 expected sequence/value pairs in order, without duplicates. Of 56 individually logged IMU forwardings, host observation age min/median/max = 1/4/237 ms; this is a sampled host-side age, not an end-to-end display latency distribution. The difference between received and forwarded IMU counts is compatible with adaptive/rate-limited forwarding, not proof of transport loss. USB IMU writes counted as forwarded are not per-sample Pico ACKs.
+
+All four K pages were selected; K3 WS subscriptions and new IMU samples resumed on all five K3 visits; K4 Linux metrics were sent. This closes the previously missing K3 physical source/forwarding and legacy 20/100 regression gates from 22/25 Nov. Operator reported the full acceptance script PASS. Publisher availability and read-side observations are not independent physical identity, pose, calibration, or actuation attestation.
+
+**Remaining physical/quality gates:**
+- Controlled loss of the *same manually started* IMU publisher with mux and K3 still connected: observe RAW → STALE, Console latest null after expiry, K4 still live, and N/A after CDC closes; never terminate a different service or start a second reader.
+- Cold power-cycle persistence for applied skin and last K page on the current firmware, with CDC closed and sufficient idle time for preference journal writes; preserve the 0.3C rollback.
+- Controlled per-page CPU/RAM and long-running/reconnect measurement; earlier 0.3% CPU / 3864 KiB RSS was a preliminary snapshot only.
+- Local build-only UF2 guard and journal-backup evidence remain to be reconciled; no new flash requested.
+- Local debug compilation reported six non-fatal warnings (unused imports `thread` and `Read`; dead-code `REST_LATEST_URL`, `NotImu`, `parse_rest_latest`, `StreamGuard::reset`). Track a separate source cleanup after acceptance rather than change the physically tested code now.
+
+**Disposition:** keep #12/#13 Draft pending remaining agreed gates; no merge, firmware changes, service installation, or RI integration changes.
