@@ -375,3 +375,23 @@ All per-window counts sum exactly to the corresponding session totals. K1/K2 had
 **Remaining measurement gate:** K1 had only 2.802s, K2 8.076s total over two short visits; neither satisfies the planned >=20s continuous per-page dwell. K3 and K4 each have a qualifying window. A focused repeat holding K1 and K2 for >=25s each with the publisher already off can complete idle-page dwell evidence without repeating the live-IMU acceptance. Do not claim equal-duration controlled A/B savings or unattended endurance based on this run. Actual deployed WS outage/recovery is separate from successful resubscription on page entry; the offline loopback test remains the verified failure/recovery test.
 
 **Disposition:** document the successful physical 0.4B.3 functional bench now. Keep the short idle-page dwell, post-stop Console GET, separate LCD and existing UF2/journal evidence reconciliation explicit before repository consolidation. No new source, firmware, service, flash, or merge. Long-running service endurance remains 0.4C.
+
+## PULSE-0.4B.3 — Idle-page dwell acceptance — 29 Nov 2026
+
+**PASS — all four planned continuous page dwell windows now covered across the two physical release-build benches.** The follow-up 90-second `mux-bench` began on K3 with no source samples and then visited K1 and K2. All three USB protocol handshakes passed; K3 emitted its expected no-sample warning after 4 seconds. The run ended normally.
+
+| Page | Wall ms | CPU ms | CPU % of one core | Boundary RSS KiB start–end | IMU | SYS | WS received | WS connect attempts | Rejected |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| K3 (no feed) | 5131 | 2.500 | 0.049 | 2492–2648 | 0 | 0 | 0 | 1 | 0 |
+| K1 | 47086 | 38.072 | 0.081 | 2648–2648 | 0 | 0 | 0 | 0 | 0 |
+| K2 | 37782 | 29.434 | 0.078 | 2648–2648 | 0 | 0 | 0 | 0 | 0 |
+
+```text
+PULSE MUX SUMMARY: IMU forwarded=0 SYS forwarded=0 rejected=0 K3_visits=1 K3_empty=1 WS_imu_received=0 WS_connect_failures=0 WS_disconnects=0 (source-only)
+```
+
+Both idle-page windows exceed 30 seconds, and neither requested IMU/SYS forwarding nor initiated a WS connection. The idle windows total 84.868s and 67.506ms process CPU time (weighted 0.07954% of one core); boundary RSS stayed at 2648 KiB (~2.586 MiB). All three rounded windows sum to 89.999s and 70.006ms CPU (weighted ~0.07779%). These figures describe the bridge process only and are not peak RSS/PSS, a matched-condition A/B comparison or endurance evidence. The K3 empty visit is expected for a deliberately absent source, not a rejection or connection failure.
+
+Together with the first 180-second physical run, this completes the adaptive-routing and per-page dwell measurement gate. The first run's live IMU/SYS observations and second run's idle behavior remain separate observations rather than a matched live/idle experiment. No further performance tuning is justified by these results.
+
+**Next:** 0.4B.4 consolidation review: reconcile prior build/UF2 guard and journal-backup evidence without reflashing, separate LCD geometry/color observation and post-stop Console GET; document limits of the synthetic WS recovery test versus actual deployed outage/reconnect. Long-running supervision remains 0.4C. No changes to runtime code, firmware, hardware ownership, services or contracts; keep PR #13 Draft pending consolidation.
