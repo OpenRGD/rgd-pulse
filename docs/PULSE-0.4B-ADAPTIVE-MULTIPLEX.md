@@ -86,7 +86,8 @@ Do **not** flash until host + Pico CI, UF2 protection and physical device identi
 - [ ] Per-page CPU/memory and fd baselines measured separately; preliminary single mux-live process snapshot: 0.3% CPU, 3864 KiB RSS (22 Nov). No publisher comparison yet.
 - [x] Physical K1↔K4 page hints and real K4 Linux RAM/uptime/Console in one Pico CDC process (22 Nov). K3 **WebSocket subscription only** verified; no forwarded IMU sample line in supplied logs.
 - [x] PULSE/1 sequential 20/20 + 100/100 CRC ACK (29 Nov; all sequences/values checked, zero unexpected).
-- [ ] Disconnected/STALE regressions under controlled source loss on 0.4B.
+- [x] Physical source activation/recovery, publisher-stop STALE and bridge-close NO FEED on 0.4B (29 Nov operator report).
+- [ ] Independent post-stop Console GET and unavailable WebSocket/reconnect regressions; exact transition timing not measured.
 - [ ] No motor/CAN commands, no container-as-host metrics, no untrusted "healthy robot" claims.
 
 ## Future always-on deployment
@@ -280,3 +281,38 @@ All four K pages were selected; K3 WS subscriptions and new IMU samples resumed 
 - Local debug compilation reported six non-fatal warnings (unused imports `thread` and `Read`; dead-code `REST_LATEST_URL`, `NotImu`, `parse_rest_latest`, `StreamGuard::reset`). Track a separate source cleanup after acceptance rather than change the physically tested code now.
 
 **Disposition:** keep #12/#13 Draft pending remaining agreed gates; no merge, firmware changes, service installation, or RI integration changes.
+
+## PULSE-0.4B.2 — Physical source loss and recovery — 29 Nov 2026
+
+**PASS (operator-confirmed, physical Pico): initial no-source, source activation during an existing mux session, live IMU, source stop to STALE, USB close to NO FEED.**
+
+A bounded 300-second `mux-live` session was explicitly started with the existing IMU publisher off and the Console returning NO_FRESH_SOURCE. All three protocol handshakes passed. With K3 selected, the bridge connected to the Console WebSocket and emitted the expected warning after 4s without accepted IMU observations. The independently managed temporary Paky-01 publisher was then started; the same mux process began forwarding accepted samples without any USB reconnect or bridge restart.
+
+Selected host log evidence:
+
+```text
+PICO VIEW = K3
+Console read-only WS connected (K3 visible; awaiting physical samples)
+K3 NO VERIFIED IMU SAMPLES after 4s: WS connection is not sensor evidence
+K3 IMU #1 seq=1 age=7ms RAW / YAW_UNCAL
+K3 IMU #2 seq=3 age=4ms RAW / YAW_UNCAL
+...
+K3 IMU #120 seq=261 age=1ms RAW / YAW_UNCAL
+PICO VIEW = K4
+K4 HOST #3 uptime=579996s RAM=50% Console /healthz=OK
+PICO VIEW = K3
+Console read-only WS connected (K3 visible; awaiting physical samples)
+K3 NO VERIFIED IMU SAMPLES after 4s: WS connection is not sensor evidence
+```
+
+The operator stopped only the manually started publisher with Ctrl+C while the mux remained connected, and confirmed K3 physically showed STALE. After stopping mux-live with Ctrl+C, the display showed NO FEED. K4 produced valid host snapshots in the same session, independently of K3. The exact ordering of the K4 snapshot relative to publisher stop was not separately timestamped.
+
+Publisher shutdown report:
+
+```json
+{"valid_wit_frames":1048,"checksum_errors":0,"discarded_bytes":0,"accepted_or_previewed":262,"skipped_incomplete":0,"http_failed":0,"delivery_errors":{}}
+```
+
+The publisher counters describe the operator's bounded run; do not equate decoded WIT frames with complete IMU observations or USB ACKs. The mux log was interrupted intentionally, so this run has no final mux summary. The earlier completed 120-second 0.4B.1 bench supplies the forwarding counters and 20/100 USB ACK evidence.
+
+**Remaining:** exact stale-delay measurement, independent Console GET null after publisher stop, unavailable WebSocket/reconnect test, cold-boot preference/geometry regression, per-page CPU/RAM and long-run acceptance, UF2/backup evidence reconciliation, and six non-fatal host compilation warnings. The initial NO_FRESH_SOURCE and later source recovery are distinct from a Console process outage. No firmware or publisher modification, no permanent service installation, no automatic merge, and no new hardware owners.
