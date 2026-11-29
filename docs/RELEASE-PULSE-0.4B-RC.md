@@ -1,0 +1,78 @@
+# PULSE-0.4B.4 — Repository consolidation / source release candidate
+
+**Review:** 2026-11-29. **Disposition: GO for source consolidation preparation; HOLD final release promotion and automatic merge pending operator review of residual gates.** Observation-only physical prototype, not an unattended service or signed/reproducible binary release.
+
+## Exact source references
+
+| Ref | SHA | Evidence |
+|---|---|---|
+| Existing main at review | `6a7f6cdf0c94422ba03547980f1a32f7b1e4b3ab` | prior consolidated 0.3C line |
+| Frozen 0.3C rollback | `cd2d640d0823e22a1b89e049d2e46a83dd5e2ce8` | unchanged; source freeze, not signed binary |
+| #12 K4 | `b143465247815a79dcc15843d52b5f18987d7ac6` | 6/6 exact-head checks PASS |
+| #13 initial physical mux firmware source | `3b82c83a163278d6478a953852a2e3769572ecea` | expected source of physical test installation; binary hash not captured |
+| #13 0.4B.1 tested host diagnostics | `2cdc688dd4d6a9a5e5fcb0ccbc3a9cfcffff84da` | physical 120s mux + legacy ACK |
+| #13 0.4B.3 host candidate | `8e2f929eed224377916e0b45998365b518d780e0` | 113 Rust tests, 6 Python tests, release -D warnings, 4/4 CI PASS; operator release benchmarks |
+| #13 before consolidation review | `46dc2d3e5b424ccdd5beaefe23a563d6e1b880cd` | only Markdown changes after 0.4B.3; 4/4 CI PASS |
+| #14 original coordination review | `d811f5daea323010f226e4454025efeb8a64a637` | 2/2 CI PASS, docs only |
+
+Git comparisons: main → #12 is 18 commits ahead/0 behind; #12 → #13 is 26 ahead/0 behind at the pre-review head. #14 changes exactly two handoff Markdown files, disjoint from #12/#13. All three were open, Draft and mergeable at review. From expected physical 0.4B firmware source to #13 pre-review head, changes are host bridge, host workflow, scripts and documentation only: no firmware, pulse-ui/protocol, memory map or firmware dependency inputs changed. **Source-tree equivalence is not a measurement of installed flash bytes.** Cargo.lock is not tracked in either workspace at review; an exact source pin is not a bit-for-bit reproducible dependency/toolchain guarantee. Do not silently change Cargo/module versions or canonical registry declarations in this documentation wave.
+
+## Consolidated acceptance
+
+| Gate | Disposition |
+|---|---|
+| K4 real Linux host status | Physical functional PASS, 21/29 Nov; SYS-1 handshake and 47 forwarded snapshots in optimized bench |
+| Single CDC, adaptive K1–K4 | Physical PASS; zero source forwarding or WS attempts on K1/K2 |
+| K3 real source | Physical PASS, 539 IMU forwarded, 5/5 K3 visits nonempty in 0.4B.1; 549 IMU in 0.4B.3 |
+| Legacy PULSE/1 | Physical PASS 20/20 + 100/100, zero unexpected frames; synthetic only |
+| Initial absent source, recovery, publisher-stop | Operator physical PASS RAW/STALE/NO FEED; no bridge restart required to acquire a newly started publisher |
+| Preference retention | Operator cold power-cycle PASS Italia/K4 |
+| Performance | Physical release 180s + 90s normal exit; all page dwell windows >=20s across runs. Live bench 219.905ms process CPU / 180.106s (~0.1221% one core), RSS boundaries 2496–2664 KiB; idle K1 47.086s / 0.081%, K2 37.782s / 0.078%, RSS 2648 KiB |
+| Host source quality | 113 Rust + 6 Python tests PASS, rustfmt and warning-free release build PASS on 0.4B.3 |
+| Console loopback reconnect | Synthetic silent-handshake failure then successful upgrade PASS; actual deployed outage/automatic recovery not exercised |
+| Historical flash evidence | 0.3C local UF2 guard and read-only journal evidence documented; 0.4B historic local UF2/backup/flash log and installed image digest NOT available for verification |
+| Current local build-only UF2 | Pending operator check on exact candidate source; CI ELF/memory map checks are not the UF2 file check |
+| Other visual/freshness checks | Current cold-boot LCD color/geometry not separately reported; independent post-stop GET and exact transition timing not measured; no K4 timed sender-pause claim |
+| Long-running service | Deferred to 0.4C: reconnect/endurance/managed lifecycle; not a prerequisite to document bounded physical function, required before unattended activation |
+
+Source: [0.4A bench](PULSE-0.4A-K4-SYSTEM-READONLY.md), [0.4B bench](PULSE-0.4B-ADAPTIVE-MULTIPLEX.md), [0.3C freeze](RELEASE-PULSE-0.3C.md). The raw 120s log SHA-256 was rechecked during review against the supplied file: e82a9709a4ee9947d0eac0bb20c2619120dab1c7d514b5b4163937178ec6faa2. It contains 56 sampled ages, min/median/max 1/4/237 ms. No raw personal host paths are republished.
+
+## Final non-destructive operator checks
+
+Use the existing clean 0.4B checkout, fast-forward only to the reviewed candidate ref. Build on the actual Ubuntu host, outside Docker. The following is **build/file audit only** (requires the existing Rust RP2040 toolchain and elf2uf2-rs; do not install or flash automatically). No Pico USB open, BOOTSEL, device read/write, or service restart is needed.
+
+```sh
+git rev-parse HEAD
+cargo test --workspace
+cargo fmt --all -- --check
+RUSTFLAGS="-D warnings" cargo build --release -p pulse-bridge
+target/release/pulse-bridge system-preview
+python3 scripts/pulse_mux_imu_preflight.py
+# A nonzero exit / NO_FRESH_SOURCE is expected if the publisher is off.
+# Separately inspect exact Console latest JSON null via GET.
+(
+  set -e
+  cd firmware/pico-w
+  cargo build --release
+  elf2uf2-rs target/thumbv6m-none-eabi/release/pulse-pico-w pulse-pico-w-0.4b-rc-audit.uf2
+  python3 ../../scripts/check-pulse-uf2-prefs.py pulse-pico-w-0.4b-rc-audit.uf2
+  sha256sum pulse-pico-w-0.4b-rc-audit.uf2
+)
+```
+
+Record candidate commit, toolchain/dependency resolution, local UF2 guard and digest separately from historical physical binary evidence. Verify actual normal-start LCD alignment/colors visually, with no reflash or settings changes. Locate any existing prior preference backup; decode only an identified 8192-byte file with `scripts/inspect-pulse-preferences-dump.py`. If none exists, record missing historical evidence rather than imply it exists or force a BOOTSEL cycle. A new backup cannot prove a historic pre-flash backup. No live shared Console shutdown requested; schedule true outage/recovery with explicit owner coordination in 0.4C.
+
+## Reality Ingress compatibility
+
+The RI #4 head reviewed on 29 Nov is `5372f758df79c93fc887f3858d878635447f4a4d`. Its RI→Pulse handoff blob `7f1782363235311c2e2f970360fe2c93c4eede80` and consumer-ref schema blob `3d92e074e71593bf6db0a735394c628ea131668d` match the 25 Nov review. That schema is not present on RI main at the reviewed head. It remains a candidate: all source/robot/history/actuation verification flags false, source time/Chronograf anchor unknown/null. No new runtime adapter, RI dependency, second reader or transport is needed. K3 Console→Pulse stays unchanged; K4 real Linux status remains independent; K2 Chronons must come from verified History/Chronograf receipts. #14 is documentation-only and has its own owner review; compatibility is not RI contract promotion.
+
+## Merge plan (prepared, not executed)
+
+1. Preserve historical 0.3C ref. Pin the 0.4B source candidate after this documentation update on `release/pulse-0.4b-rc1-20261129` (source ref only, not a signed binary or stable publication).
+2. Resolve/record the remaining operator evidence and any explicit deferral; ensure exact current CI is green. Obtain explicit permission to promote/merge.
+3. Merge #12 to main using a merge commit (not squash/rebase), retaining its ancestry. Verify #12 is contained in main. Keep its branch until dependent #13 is retargeted.
+4. Retarget #13 to main after #12 merges; recheck merge base, diff and CI, then merge using a merge commit. Confirm the resulting runtime tree matches the reviewed candidate and no extra changes were included.
+5. Review and merge #14 independently if owner approval is obtained, with no runtime dependency on RI #4. Keep it Draft until then.
+6. Record final main SHA and release disposition. Preserve the frozen candidate/ref, no force-update/delete, no physical flash. Do not mark a GitHub binary artifact or signed release as created.
+
+**0.4C next:** a separately reviewed, opt-in rootless service with one physical Pico owner, strict identity and exclusive ownership, bounded reconnect/backoff, graceful shutdown and actual outage/endurance tests. Keep the IMU publisher lifecycle with PERIPH/Paky-01. No auto-enable or actuator access.

@@ -395,3 +395,7 @@ Both idle-page windows exceed 30 seconds, and neither requested IMU/SYS forwardi
 Together with the first 180-second physical run, this completes the adaptive-routing and per-page dwell measurement gate. The first run's live IMU/SYS observations and second run's idle behavior remain separate observations rather than a matched live/idle experiment. No further performance tuning is justified by these results.
 
 **Next:** 0.4B.4 consolidation review: reconcile prior build/UF2 guard and journal-backup evidence without reflashing, separate LCD geometry/color observation and post-stop Console GET; document limits of the synthetic WS recovery test versus actual deployed outage/reconnect. Long-running supervision remains 0.4C. No changes to runtime code, firmware, hardware ownership, services or contracts; keep PR #13 Draft pending consolidation.
+
+## PULSE-0.4B.4 — Consolidation disposition
+
+The 29 Nov consolidation review reconciles the historical gates and later operator evidence in [RELEASE-PULSE-0.4B-RC.md](RELEASE-PULSE-0.4B-RC.md). The code exercised in 0.4B.3 is pinned; all subsequent changes on this branch are documentation only. No earlier unchecked gate is silently converted to PASS. The README and roadmap describe the candidate rather than an already published binary release.

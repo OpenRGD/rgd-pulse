@@ -1,6 +1,6 @@
 # PULSE-0.4A — K4 SYSTEM read-only telemetry candidate
 
-**Status:** SOURCE ONLY, 18 November 2026. New firmware has not been flashed or physically accepted.
+**Historical initial status (18 November 2026):** source-only candidate. **Updated 29 November:** K4 Linux RAM/uptime physically confirmed 21 November and SYS negotiation/forwarding exercised in descendant 0.4B; see [consolidation evidence and residual gates](RELEASE-PULSE-0.4B-RC.md). The exact historic standalone 0.4A flash/journal backup was not captured.
 **Base:** merged PULSE-0.3C. Physical freeze: release/pulse-0.3c-physical-20261027.
 **Scope:** physical Linux host observations; informational, never a robot controller.
 
