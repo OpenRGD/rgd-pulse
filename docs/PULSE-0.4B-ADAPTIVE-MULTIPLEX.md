@@ -316,3 +316,24 @@ Publisher shutdown report:
 The publisher counters describe the operator's bounded run; do not equate decoded WIT frames with complete IMU observations or USB ACKs. The mux log was interrupted intentionally, so this run has no final mux summary. The earlier completed 120-second 0.4B.1 bench supplies the forwarding counters and 20/100 USB ACK evidence.
 
 **Remaining:** exact stale-delay measurement, independent Console GET null after publisher stop, unavailable WebSocket/reconnect test, cold-boot preference/geometry regression, per-page CPU/RAM and long-run acceptance, UF2/backup evidence reconciliation, and six non-fatal host compilation warnings. The initial NO_FRESH_SOURCE and later source recovery are distinct from a Console process outage. No firmware or publisher modification, no permanent service installation, no automatic merge, and no new hardware owners.
+
+## PULSE-0.4B.2 — Physical cold-boot preference retention — 29 Nov 2026
+
+**PASS (operator-confirmed):** after fully removing and restoring power to the
+Chronoscope, the firmware restored the previously selected **Italia** skin
+and **K4 SYSTEM** page. This verifies the requested persistent UI choices
+on the current physical 0.4B installation, after the mux/USB/source-loss
+benches. No BOOTSEL, new firmware, or journal modification was requested
+for this regression.
+
+The operator did not separately report LCD offsets/colors, a flash-journal
+readback, saved-record sequence, exact power-off interval or a second
+skin/page combination in this test. Those are not newly certified by
+the reported retention PASS.
+
+The remaining acceptance work is host-side per-page CPU/RSS and endurance
+measurement, separately documented Console GET/WS loss/recovery evidence,
+UF2/backup evidence reconciliation, and cleanup of the six compiler
+warnings before repository consolidation. Preserve the physically
+accepted 0.3C fallback. No new runtime changes, publisher lifecycle owner,
+RI integration, deployment or merge.
