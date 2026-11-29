@@ -94,3 +94,17 @@ The build succeeded in release profile with two nonfatal **embedded** Rust warni
 The digest is **operator-reported for the generated local UF2 file**, not an independent readback or hash of the currently installed Pico firmware. No UF2 binary was uploaded or flashed. The existing address guard passed for all 221 blocks; this does not certify actual physical chip identity, full power-loss behavior, dependency resolution or the historical pre-flash journal backup. Toolchain versions are captured, dependency lockfiles/complete build provenance and the historical installed image digest remain unverified.
 
 **Disposition:** close the current local build-only UF2 gate; retain the historical flash/backup evidence gap, separate LCD geometry/color observation and independent post-stop Console GET as residual review items. Do not force a new flash or BOOTSEL solely to recover historical evidence. Actual deployed Console outage recovery and service endurance remain separate 0.4C qualification. RC1 source branch remains pinned to `5edd7a915c0a0ef03b367862384b67dcbb261b3c`; this evidence-only addition goes to the PR #13 feature branch, not the frozen source ref. No merge, service activation or firmware/runtime change.
+
+## Operator Console, LCD and historical backup inventory — 29 November 2026
+
+**PASS — independent no-source GET and operator visual confirmation.** With the temporary publisher no longer running, the read-only Console endpoint `GET http://127.0.0.1:8088/api/v1/robots/paky-01/imu` returned JSON `null`, reported as `PASS: no fresh source (null)`. This confirms absent fresh data at the observation time; it does not measure the exact TTL transition. The operator also confirmed the Chronoscope display was correct following the requested visual check (LCD/colors/borders; no independent numeric offset measurement or photograph supplied).
+
+**Historical backup inventory recovered (operator transcript).** A read-only search of the local OpenRGD tree found three regular files with the exact 8192-byte preference-journal size:
+
+- `pulse-prefs-20261027T060726Z.bin`
+- `pulse-prefs-before-04a-20261121T162401Z.bin`
+- `pulse-prefs-before-04b-20261122T100520Z.bin`
+
+The last two filenames correspond to the previously missing 0.4A/0.4B pre-flash backup evidence. Existence and size are confirmed by the supplied listing; contents, CRC-valid record counts, and digests are not yet verified. Filename timestamps are not independent proof of the capture sequence. Next, inspect the two identified dumps with the existing read-only decoder and record SHA-256 and restore targets. Do not read or write the Pico, enter BOOTSEL, or alter the backups. The current installed-image digest remains unknown; no signed/reproducible binary release is claimed.
+
+The frozen RC1 reference remains unchanged. This evidence-only update is on PR #13. Actual deployed outage/recovery and endurance remain separate 0.4C qualification. Final source merge requires explicit authorization after the residual evidence review.
