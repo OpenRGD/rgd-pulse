@@ -139,7 +139,10 @@ mod tests {
 
     #[test]
     fn rss_is_current_resident_memory_in_kib() {
-        assert_eq!(parse_rss_kib("VmSize: 9000 kB\nVmRSS:\t3864 kB\n"), Some(3864));
+        assert_eq!(
+            parse_rss_kib("VmSize: 9000 kB\nVmRSS:\t3864 kB\n"),
+            Some(3864)
+        );
         assert_eq!(parse_rss_kib("VmRSS: 42 MB\n"), None);
         assert_eq!(parse_rss_kib("VmSize: 42 kB\n"), None);
     }
@@ -153,8 +156,19 @@ mod tests {
             connects: 2,
             rejected: 0,
         };
-        let end = Counters { imu: 32, received: 60, ..start };
-        assert_eq!(end.delta(start), Counters { imu: 12, received: 20, ..Counters::default() });
+        let end = Counters {
+            imu: 32,
+            received: 60,
+            ..start
+        };
+        assert_eq!(
+            end.delta(start),
+            Counters {
+                imu: 12,
+                received: 20,
+                ..Counters::default()
+            }
+        );
         let mut profile = Profile::new(false);
         profile.transition(Some(2), end);
         assert!(profile.window.is_none());

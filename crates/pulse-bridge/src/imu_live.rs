@@ -285,8 +285,12 @@ mod tests {
             wait.recv_timeout(Duration::from_secs(3)).unwrap();
             drop(silent);
             let (stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-            stream.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
             let mut ws = tungstenite::accept(stream).unwrap();
             ws.send(Message::Text("fixture-only".into())).unwrap();
         });
