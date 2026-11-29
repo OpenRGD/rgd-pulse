@@ -22,3 +22,5 @@ jobs:
         run: python3 -m unittest discover -s scripts -p 'test_pulse_mux_imu_preflight.py' -v
       - name: Validate operator-only mux acceptance script syntax
         run: bash -n scripts/pulse-mux-acceptance.sh
+      - name: Check managed service template boundaries
+        run: python3 scripts/check-pulse-service-unit.py
