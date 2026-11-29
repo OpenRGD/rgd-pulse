@@ -1,6 +1,6 @@
 # PULSE-0.4C.1 — Managed Bridge Lifecycle
 
-**Status: source-only candidate, not installed or commissioned.** Based on frozen 0.4B source commit bb28e208302cd666952fa28147f2f12f26f500ee. No firmware changes, new sensor owners, service activation or module-registry promotion.
+**Status: source-only candidate, not installed or commissioned.** This is the historical 0.4C.1 design; 0.4C.1A supersedes the provisional serial-less identity and managed CLI with [an explicit hardware binding](PULSE-0.4C.1A-HARDWARE-IDENTITY.md). Based on frozen 0.4B source commit bb28e208302cd666952fa28147f2f12f26f500ee. No firmware changes, new sensor owners, service activation or module-registry promotion.
 
 ## Responsibility
 

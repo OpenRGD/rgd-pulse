@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:openrgd:pulse:chronoscope-binding:v0.1-candidate",
+  "title": "Pulse local Chronoscope binding candidate (not PERIPH authorization)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "robot_id",
+    "peripheral_id",
+    "transport",
+    "hardware_serial",
+    "actuation_enabled"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "pulse.chronoscope-binding.v0.1-candidate"
+    },
+    "robot_id": {
+      "const": "paky-01"
+    },
+    "peripheral_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,79}$"
+    },
+    "transport": {
+      "const": "usb_serial"
+    },
+    "hardware_serial": {
+      "type": "string",
+      "pattern": "^RGD-CS-(?!([0-9a-f]{2})\\1{7}$)[0-9a-f]{16}$"
+    },
+    "actuation_enabled": {
+      "const": false
+    }
+  }
+}

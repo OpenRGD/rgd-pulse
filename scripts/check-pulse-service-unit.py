@@ -16,7 +16,7 @@ expected = {
     "Service": {
         "Type": "notify",
         "NotifyAccess": "main",
-        "ExecStart": "%h/.local/lib/openrgd/pulse/pulse-bridge mux-service /dev/serial/by-id/usb-OpenRGD_RGD_Pulse_Pico_W_prototype-if00",
+        "ExecStart": "%h/.local/lib/openrgd/pulse/pulse-bridge mux-service %h/.config/openrgd/pulse/chronoscope-binding.json",
         "Restart": "on-failure",
         "RestartSec": "5s",
         "WatchdogSec": "30s",

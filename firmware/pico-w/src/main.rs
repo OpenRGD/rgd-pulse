@@ -72,6 +72,12 @@ const PAGE_HINT_HEARTBEAT_MS: u64 = 1_500;
 async fn main(spawner: Spawner) {
     let p: Peripherals = embassy_rp::init(Default::default());
 
+    // Read the flash identity and existing journal once, before starting
+    // USB. No new reserved region, persistent write or runtime UID polling.
+    let mut preference_store = PreferencesStore::new(p.FLASH);
+    static USB_SERIAL: StaticCell<[u8; pulse_protocol::usb_identity::SERIAL_LEN]> =
+        StaticCell::new();
+
     // Start USB before the LCD startup animation. Otherwise the earlier
     // blocking portrait-mode display boot could delay enumeration by seconds.
     // Prototype-only VID/PID, not a production hardware identity.
@@ -79,7 +85,11 @@ async fn main(spawner: Spawner) {
     let mut config = embassy_usb::Config::new(0xc0de, 0xcafe);
     config.manufacturer = Some("OpenRGD");
     config.product = Some("RGD Pulse Pico W prototype");
-    config.serial_number = None;
+    // Unsupported/failed UID reads retain legacy diagnostic USB only.
+    // The managed host binding refuses this serial-less fallback.
+    config.serial_number = preference_store
+        .usb_serial()
+        .and_then(|serial| core::str::from_utf8(USB_SERIAL.init(serial)).ok());
     config.max_power = 100;
     config.max_packet_size_0 = 64;
 
@@ -142,9 +152,8 @@ async fn main(spawner: Spawner) {
     lcd.flush_rgb565(image.data);
     Timer::after_millis(350).await;
 
-    // Read the two reserved flash sectors before selecting the initial K page.
-    // Corrupt/unknown records fall back to Classic + K1. This is read-only.
-    let mut preference_store = PreferencesStore::new(p.FLASH);
+    // The journal was read before USB startup; restore the existing choices.
+    // Corrupt/unknown records still fall back to Classic + K1.
     let restored_choices = preference_store.restored();
     let mut ui = UiState::new();
     ui.page = restored_choices.page; // K1 default or last persisted K page
