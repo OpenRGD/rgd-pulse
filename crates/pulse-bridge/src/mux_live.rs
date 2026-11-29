@@ -12,7 +12,7 @@
 
 use crate::{
     console_imu::{self, StreamGuard},
-    imu_live, mux_profile, system_host,
+    imu_live, managed_bridge, mux_profile, system_host,
 };
 use pulse_protocol::{
     imu_wire::{self, Frame as ImuFrame},
@@ -21,7 +21,7 @@ use pulse_protocol::{
 use pulse_ui::imu::Origin;
 use std::{
     error::Error,
-    io::{self, Read, Write},
+    io,
     time::{Duration, Instant},
 };
 use tungstenite::{Error as WsError, Message};
@@ -32,6 +32,9 @@ const SYS_MIN_TX_INTERVAL: Duration = Duration::from_secs(1);
 const WS_RECONNECT_INTERVAL: Duration = Duration::from_secs(3);
 const PICO_READ_TIMEOUT: Duration = Duration::from_millis(50);
 const K3_NO_FORWARD_WARNING: Duration = Duration::from_secs(4);
+const MANAGED_PAGE_RECOVERY: Duration = Duration::from_secs(10);
+const MANAGED_STATUS_INTERVAL: Duration = Duration::from_secs(5);
+const MANAGED_LOG_INTERVAL: Duration = Duration::from_secs(60);
 const PAGE_IMU: u8 = 2;
 const PAGE_SYSTEM: u8 = 3;
 
@@ -129,6 +132,10 @@ impl K3Evidence {
     }
 }
 
+fn page_recovery_due(page: &PageLease, started: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(page.last_received.unwrap_or(started)) >= MANAGED_PAGE_RECOVERY
+}
+
 fn imu_needed(page: Option<u8>) -> bool {
     page == Some(PAGE_IMU)
 }
@@ -144,7 +151,7 @@ fn due(last: Option<Instant>, interval: Duration, now: Instant) -> bool {
 }
 
 /// Dedicated prototype port identity, never WIT CH340 or another ttyACM.
-fn valid_pico_path(path: &str) -> bool {
+pub(crate) fn valid_pico_path(path: &str) -> bool {
     const PREFIX: &str = "/dev/serial/by-id/usb-OpenRGD_RGD_Pulse_Pico_W_";
     const SUFFIX: &str = "-if00";
     if !path.starts_with(PREFIX) || !path.ends_with(SUFFIX) {
@@ -172,15 +179,39 @@ pub fn run(serial_by_id: &str, seconds: u64, profiling: bool) -> Result<(), Box<
     let mut port = serialport::new(serial_by_id, 115_200)
         .timeout(PICO_READ_TIMEOUT)
         .open()?;
-    imu_live::expect_pico_hello(&mut *port)?;
+    run_session(&mut *port, Some(seconds), profiling)
+}
+
+/// A session owns no device-discovery or service lifecycle policy.
+/// None is reserved for the explicit managed supervisor; manual CLI
+/// durations remain 1..600 seconds. The caller always owns port cleanup.
+pub(crate) fn run_session(
+    port: &mut dyn serialport::SerialPort,
+    seconds: Option<u64>,
+    profiling: bool,
+) -> Result<(), Box<dyn Error>> {
+    let managed = seconds.is_none();
+    if managed && managed_bridge::stopping() {
+        return Ok(());
+    }
+    imu_live::expect_pico_hello(port)?;
     println!("PULSE/1 HELLO OK");
-    imu_live::require_imu_capability(&mut *port)?;
+    if managed && managed_bridge::stopping() {
+        return Ok(());
+    }
+    imu_live::require_imu_capability(port)?;
     println!("PULSE/IMU-1 PROBE/ACK OK");
-    system_host::require_sys_capability(&mut *port)?;
+    if managed && managed_bridge::stopping() {
+        return Ok(());
+    }
+    system_host::require_sys_capability(port)?;
     println!("PULSE/SYS-1 PROBE/ACK OK");
 
     // Host asks for page *observation*, not UI control. The Pico only
     // sends this if it accepted a SYS probe in the same USB CDC session.
+    if managed && managed_bridge::stopping() {
+        return Ok(());
+    }
     port.write_all(&system_wire::encode(SystemFrame::SubscribePage))?;
     println!("PULSE/SYS-1 page subscription requested (Pico decides current K page)");
     println!("Adaptive policy: K3 IMU only when viewed, K4 Linux at 1Hz when viewed");
@@ -205,9 +236,17 @@ pub fn run(serial_by_id: &str, seconds: u64, profiling: bool) -> Result<(), Box<
     let mut profile = mux_profile::Profile::new(profiling);
     let mut k3 = K3Evidence::default();
     let started = Instant::now();
-    let deadline = started + Duration::from_secs(seconds);
+    let deadline = seconds.map(|n| started + Duration::from_secs(n));
+    let mut last_status = None;
+    let mut last_log = started;
+    if managed {
+        managed_bridge::report("USB negotiated; waiting for page hint")?;
+    }
 
-    while Instant::now() < deadline {
+    while deadline.map(|end| Instant::now() < end).unwrap_or(true) {
+        if managed && managed_bridge::stopping() {
+            break;
+        }
         // Only one thread reads/writes Pico CDC; no race with standalone
         // imu-live/system-live. 50ms bounded serial read avoids busy spinning.
         match port.read(&mut reader) {
@@ -232,6 +271,45 @@ pub fn run(serial_by_id: &str, seconds: u64, profiling: bool) -> Result<(), Box<
 
         let now = Instant::now();
         let active = page.current(now);
+        if managed {
+            if managed_bridge::stopping() {
+                break;
+            }
+            // Stop both streams after the existing 5s page lease. If the
+            // Pico never recovers its hints, recycle the CDC session after
+            // 10s and renegotiate from scratch; never navigate the UI.
+            if page_recovery_due(&page, started, now) {
+                return Err("Pico page heartbeat missing; reopen CDC".into());
+            }
+            if active != previous_page || due(last_status, MANAGED_STATUS_INTERVAL, now) {
+                let view = match active {
+                    Some(0) => "K1 idle",
+                    Some(1) => "K2 idle",
+                    Some(PAGE_IMU) if ws.is_some() => {
+                        if last_imu_tx.is_some_and(|t| {
+                            now.saturating_duration_since(t) <= Duration::from_millis(800)
+                        }) {
+                            "K3 WS connected; recent IMU forward"
+                        } else {
+                            "K3 WS connected; no recent IMU forward"
+                        }
+                    }
+                    Some(PAGE_IMU) => "K3 waiting for Console WS",
+                    Some(PAGE_SYSTEM) => "K4 host sampling",
+                    _ => "no valid page lease",
+                };
+                managed_bridge::report(&format!(
+                    "USB session: {view}; IMU forwarded={imu_sent}; SYS forwarded={sys_sent}"
+                ))?;
+                last_status = Some(now);
+            }
+            if now.duration_since(last_log) >= MANAGED_LOG_INTERVAL {
+                println!(
+                    "PULSE SERVICE HEARTBEAT: IMU={imu_sent} SYS={sys_sent} rejected={imu_rejected} WS_failures={ws_connect_failures} WS_disconnects={ws_disconnects}"
+                );
+                last_log = now;
+            }
+        }
         if active != previous_page {
             profile.transition(
                 active,
@@ -262,10 +340,13 @@ pub fn run(serial_by_id: &str, seconds: u64, profiling: bool) -> Result<(), Box<
         if system_needed(active) && due(last_sys_tx, SYS_MIN_TX_INTERVAL, now) {
             let seq = sys_sent.checked_add(1).ok_or("SYS sequence overflow")?;
             let observation = system_host::host_snapshot(seq)?;
+            if managed && managed_bridge::stopping() {
+                break;
+            }
             port.write_all(&system_wire::encode(SystemFrame::Snapshot(observation)))?;
             sys_sent = seq;
             last_sys_tx = Some(Instant::now());
-            if sys_sent <= 3 || sys_sent % 10 == 0 {
+            if !managed && (sys_sent <= 3 || sys_sent % 10 == 0) {
                 println!(
                     "K4 HOST #{} uptime={}s RAM={}% Console /healthz={}",
                     sys_sent,
@@ -311,6 +392,9 @@ pub fn run(serial_by_id: &str, seconds: u64, profiling: bool) -> Result<(), Box<
             }
         }
 
+        if managed && managed_bridge::stopping() {
+            break;
+        }
         let mut lost_ws = false;
         if let Some(socket) = ws.as_mut() {
             match socket.read() {
@@ -337,12 +421,15 @@ pub fn run(serial_by_id: &str, seconds: u64, profiling: bool) -> Result<(), Box<
                             }
                             match console_imu::to_wire(sample) {
                                 Ok(wire) => {
+                                    if managed && managed_bridge::stopping() {
+                                        break;
+                                    }
                                     port.write_all(&imu_wire::encode(ImuFrame::SensorSample(
                                         wire,
                                     )))?;
                                     imu_sent = imu_sent.saturating_add(1);
                                     last_imu_tx = Some(Instant::now());
-                                    if imu_sent <= 3 || imu_sent % 10 == 0 {
+                                    if !managed && (imu_sent <= 3 || imu_sent % 10 == 0) {
                                         println!(
                                             "K3 IMU #{} seq={} age={}ms RAW / YAW_UNCAL",
                                             imu_sent,
@@ -419,6 +506,40 @@ pub fn run(serial_by_id: &str, seconds: u64, profiling: bool) -> Result<(), Box<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_page_recovery_is_independent_of_data_source() {
+        let start = Instant::now();
+        let mut lease = PageLease::default();
+        assert!(!page_recovery_due(
+            &lease,
+            start,
+            start + Duration::from_secs(9)
+        ));
+        assert!(page_recovery_due(
+            &lease,
+            start,
+            start + Duration::from_secs(10)
+        ));
+        assert!(lease.observe(
+            PageHint {
+                sequence: 1,
+                page: 0
+            },
+            start + Duration::from_secs(9)
+        ));
+        assert!(!page_recovery_due(
+            &lease,
+            start,
+            start + Duration::from_secs(15)
+        ));
+        assert_eq!(lease.current(start + Duration::from_secs(15)), None);
+        assert!(page_recovery_due(
+            &lease,
+            start,
+            start + Duration::from_secs(19)
+        ));
+    }
 
     #[test]
     fn no_imu_forwarding_has_separate_k3_evidence_and_warns_only_once() {

@@ -1,0 +1,25 @@
+# PULSE-0.4C.1 candidate for the single Paky-01 prototype, user manager only.
+# Copy/install/start explicitly after physical preflight; do not enable yet.
+[Unit]
+Description=OpenRGD Pulse Chronoscope observation-only bridge
+StartLimitIntervalSec=60
+StartLimitBurst=4
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=%h/.local/lib/openrgd/pulse/pulse-bridge mux-service /dev/serial/by-id/usb-OpenRGD_RGD_Pulse_Pico_W_prototype-if00
+Restart=on-failure
+RestartSec=5s
+WatchdogSec=30s
+TimeoutStartSec=20s
+TimeoutStopSec=20s
+KillSignal=SIGTERM
+KillMode=control-group
+NoNewPrivileges=true
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
