@@ -31,7 +31,7 @@ Git comparisons: main → #12 is 18 commits ahead/0 behind; #12 → #13 is 26 ah
 | Host source quality | 113 Rust + 6 Python tests PASS, rustfmt and warning-free release build PASS on 0.4B.3 |
 | Console loopback reconnect | Synthetic silent-handshake failure then successful upgrade PASS; actual deployed outage/automatic recovery not exercised |
 | Historical flash evidence | 0.3C local UF2 guard and read-only journal evidence documented; 0.4B historic local UF2/backup/flash log and installed image digest NOT available for verification |
-| Current local build-only UF2 | Pending operator check on exact candidate source; CI ELF/memory map checks are not the UF2 file check |
+| Current local build-only UF2 | PASS (operator transcript, 29 Nov): exact RC1 source, 221 UF2 blocks below 0x101FE000; file SHA-256 recorded below |
 | Other visual/freshness checks | Current cold-boot LCD color/geometry not separately reported; independent post-stop GET and exact transition timing not measured; no K4 timed sender-pause claim |
 | Long-running service | Deferred to 0.4C: reconnect/endurance/managed lifecycle; not a prerequisite to document bounded physical function, required before unattended activation |
 
@@ -76,3 +76,21 @@ The RI #4 head reviewed on 29 Nov is `5372f758df79c93fc887f3858d878635447f4a4d`.
 6. Record final main SHA and release disposition. Preserve the frozen candidate/ref, no force-update/delete, no physical flash. Do not mark a GitHub binary artifact or signed release as created.
 
 **0.4C next:** a separately reviewed, opt-in rootless service with one physical Pico owner, strict identity and exclusive ownership, bounded reconnect/backoff, graceful shutdown and actual outage/endurance tests. Keep the IMU publisher lifecycle with PERIPH/Paky-01. No auto-enable or actuator access.
+
+## Operator build-only UF2 audit — 29 November 2026
+
+**PASS — build and file-address guard on the exact frozen RC1 source.** The operator fast-forwarded the clean 0.4B checkout from `8e2f929e` to `5edd7a915c0a0ef03b367862384b67dcbb261b3c` and built the embedded release locally. The supplied terminal transcript records:
+
+```text
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+cargo 1.99.1 (5f94df478 2026-08-27)
+UF2 SAFE: 221 blocks, all below persistent region 0x101FE000
+06c5340c493bc39a951f3cb4b6b4b0566b4cdd26de33cb3b945fc4029a248bf4  pulse-pico-w-0.4b-rc-audit.uf2
+=== BUILD AUDIT COMPLETE ===
+```
+
+The build succeeded in release profile with two nonfatal **embedded** Rust warnings in `firmware/pico-w/src/render.rs`: unused import `RgbColor` (line 15) and unread field `RenderData::invalid_frames` (line 176). These are distinct from the six host bridge warnings already resolved in 0.4B.3. Preserve the exercised embedded source in RC1; defer warning cleanup and any use of the invalid-frame counter to a separate reviewed firmware change.
+
+The digest is **operator-reported for the generated local UF2 file**, not an independent readback or hash of the currently installed Pico firmware. No UF2 binary was uploaded or flashed. The existing address guard passed for all 221 blocks; this does not certify actual physical chip identity, full power-loss behavior, dependency resolution or the historical pre-flash journal backup. Toolchain versions are captured, dependency lockfiles/complete build provenance and the historical installed image digest remain unverified.
+
+**Disposition:** close the current local build-only UF2 gate; retain the historical flash/backup evidence gap, separate LCD geometry/color observation and independent post-stop Console GET as residual review items. Do not force a new flash or BOOTSEL solely to recover historical evidence. Actual deployed Console outage recovery and service endurance remain separate 0.4C qualification. RC1 source branch remains pinned to `5edd7a915c0a0ef03b367862384b67dcbb261b3c`; this evidence-only addition goes to the PR #13 feature branch, not the frozen source ref. No merge, service activation or firmware/runtime change.
