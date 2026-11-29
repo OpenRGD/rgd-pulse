@@ -1,5 +1,13 @@
 # HANDOFF DI RITORNO — Pulse / Chronoscope → Reality Ingress
 
+## Aggiornamento del 29 novembre 2026 — compatibilità 0.4B
+
+I riferimenti a K3 non ancora provato e ai gate aperti del 25 novembre sono storici. Il multiplex K3/K4 ora ha superato il collaudo fisico, inclusi 539 campioni IMU e 120 ACK sintetici, publisher-stop STALE/bridge-close NO FEED, persistenza Italia/K4 e benchmark adattivo. Il candidato sorgente e i gate residui sono in [PULSE-0.4B.4](https://github.com/OpenRGD/rgd-pulse/blob/5edd7a915c0a0ef03b367862384b67dcbb261b3c/docs/RELEASE-PULSE-0.4B-RC.md).
+
+RI #4 è ancora una proposta: head `5372f758df79c93fc887f3858d878635447f4a4d`; blob handoff `7f1782363235311c2e2f970360fe2c93c4eede80`, schema `3d92e074e71593bf6db0a735394c628ea131668d`, identici alla revisione originale. Nessuna dipendenza runtime, nuovo adapter, promozione del contratto o permesso hardware. #14 rimane una review documentale indipendente; la compatibilità Pulse non equivale all'approvazione del contratto da parte degli owner RI. Il bridge 0.4B conserva il proprio percorso Console. La prossima 0.4C sarà il lifecycle del bridge; K2 resta vincolato a ricevute verificate History/Chronograf. Nessun merge automatico.
+
+---
+
 **Data:** 2026-11-25  
 **Destinatario:** [Reality Ingress PR #4](https://github.com/OpenRGD/rgd-reality-ingress/pull/4)  
 **Risposta a:** [RI → Pulse](https://github.com/OpenRGD/rgd-reality-ingress/blob/feat/ri-integration-01-pipeline-contract/docs/handoffs/RI-TO-PULSE-CHRONOSCOPE.md)  

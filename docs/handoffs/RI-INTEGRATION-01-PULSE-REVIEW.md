@@ -1,5 +1,13 @@
 # RI-INTEGRATION-01 — Pulse/Chronoscope owner review
 
+## 29 November 2026 — 0.4B consolidation compatibility addendum
+
+The inventory and pending-test language below describes the original 25 Nov review. On 29 Nov the descendant 0.4B candidate passed physical K3/K4, 120 legacy synthetic ACK, operator-reported source-loss and cold-boot retention, and per-page release profiling. See the pinned [0.4B.4 consolidation review](https://github.com/OpenRGD/rgd-pulse/blob/5edd7a915c0a0ef03b367862384b67dcbb261b3c/docs/RELEASE-PULSE-0.4B-RC.md) for the distinction between source acceptance, hardware evidence, and remaining gates.
+
+RI #4 head `5372f758df79c93fc887f3858d878635447f4a4d` was re-read. RI handoff blob `7f1782363235311c2e2f970360fe2c93c4eede80` and consumer-ref schema blob `3d92e074e71593bf6db0a735394c628ea131668d` are unchanged from the original review. The candidate schema is not present on the reviewed RI main. The two handoff files in Pulse #14 are disjoint from all #12/#13 changed paths. **Compatible for separate documentation review, not a runtime integration or standard promotion.** Do not add an RI dependency, second reader, new USB protocol, evidence-store hashing on the live path, or Chronon authority. Operator review still precedes merge; no new adapter or deployment.
+
+---
+
 **Review date:** 2026-11-25  
 **Status:** coordination-only; candidate/non-normative; **no runtime integration or physical deployment authorized**.  
 **Pulse source:** OpenRGD/rgd-pulse; physically accepted 0.3C source frozen at `release/pulse-0.3c-physical-20261027`.  
