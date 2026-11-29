@@ -75,8 +75,7 @@ async fn main(spawner: Spawner) {
     // Read the flash identity and existing journal once, before starting
     // USB. No new reserved region, persistent write or runtime UID polling.
     let mut preference_store = PreferencesStore::new(p.FLASH);
-    static USB_SERIAL: StaticCell<[u8; pulse_protocol::usb_identity::SERIAL_LEN]> =
-        StaticCell::new();
+    static USB_SERIAL: StaticCell<[u8; pulse_protocol::usb_identity::SERIAL_LEN]> = StaticCell::new();
 
     // Start USB before the LCD startup animation. Otherwise the earlier
     // blocking portrait-mode display boot could delay enumeration by seconds.

@@ -134,11 +134,7 @@ fn prototype_descriptors(path: &Path) -> bool {
 /// Distinct identified Chronoscopes may coexist. Exactly one matching
 /// serial on this VID/PID must exist and belong to the expected tty.
 /// A legacy serial-less or different device never substitutes for it.
-fn unique_prototype(
-    sys_tty: &Path,
-    expected: &str,
-    serial: &str,
-) -> Result<(), Box<dyn Error>> {
+fn unique_prototype(sys_tty: &Path, expected: &str, serial: &str) -> Result<(), Box<dyn Error>> {
     let mut count = 0;
     let mut expected_matches = false;
     for entry in fs::read_dir(sys_tty)? {
@@ -287,9 +283,14 @@ pub fn preflight(binding_file: &str) -> Result<(), Box<dyn Error>> {
     let binding = Binding::load(Path::new(binding_file))?;
     let path = binding.by_id();
     identity_check(&path)?;
-    println!("ROBOT_ID={} PERIPHERAL_ID={}", binding.robot_id, binding.peripheral_id);
+    println!(
+        "ROBOT_ID={} PERIPHERAL_ID={}",
+        binding.robot_id, binding.peripheral_id
+    );
     println!("BINDING_REF={}", binding.binding_ref());
-    println!("PASS configured local binding; verify CDC ownership and permissions before service start");
+    println!(
+        "PASS configured local binding; verify CDC ownership and permissions before service start"
+    );
     Ok(())
 }
 

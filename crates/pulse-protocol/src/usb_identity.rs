@@ -87,7 +87,10 @@ mod tests {
         assert_eq!(serial_from_reads(0xef7016, uid, uid), None);
         assert_eq!(serial_from_reads(0xef7015, uid, [1; 8]), None);
         for uniform in [0, 0xff, 0xee, 0x55] {
-            assert_eq!(serial_from_reads(0xef7015, [uniform; 8], [uniform; 8]), None);
+            assert_eq!(
+                serial_from_reads(0xef7015, [uniform; 8], [uniform; 8]),
+                None
+            );
         }
         for invalid in [
             "RGD-CS-0000000000000000",

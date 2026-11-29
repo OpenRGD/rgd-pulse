@@ -6,14 +6,13 @@ use pulse_protocol::usb_identity::valid_serial;
 use serde::Deserialize;
 use std::{
     error::Error,
-    fs::OpenOptions,
+    fs::{self, Metadata, OpenOptions},
     io::Read,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
 };
 
-pub(crate) const BY_ID_PREFIX: &str =
-    "/dev/serial/by-id/usb-OpenRGD_RGD_Pulse_Pico_W_prototype_";
+pub(crate) const BY_ID_PREFIX: &str = "/dev/serial/by-id/usb-OpenRGD_RGD_Pulse_Pico_W_prototype_";
 pub(crate) const BY_ID_SUFFIX: &str = "-if00";
 const MAX_BINDING_BYTES: usize = 4096;
 
@@ -38,8 +37,21 @@ fn logical_id(value: &str) -> bool {
 }
 
 pub(crate) fn serial_from_path(path: &str) -> Option<&str> {
-    let serial = path.strip_prefix(BY_ID_PREFIX)?.strip_suffix(BY_ID_SUFFIX)?;
+    let serial = path
+        .strip_prefix(BY_ID_PREFIX)?
+        .strip_suffix(BY_ID_SUFFIX)?;
     valid_serial(serial).then_some(serial)
+}
+
+fn validate_file(meta: &Metadata) -> Result<(), Box<dyn Error>> {
+    if !meta.is_file()
+        || meta.uid() != unsafe { libc::geteuid() }
+        || meta.mode() & 0o777 != 0o600
+        || meta.len() > MAX_BINDING_BYTES as u64
+    {
+        return Err("binding must be an owned regular file, mode 0600, <=4096 bytes".into());
+    }
+    Ok(())
 }
 
 impl Binding {
@@ -56,7 +68,9 @@ impl Binding {
             || !valid_serial(&value.hardware_serial)
             || value.actuation_enabled
         {
-            return Err("invalid binding: expected exact Paky-01 USB identity; non-actuating".into());
+            return Err(
+                "invalid binding: expected exact Paky-01 USB identity; non-actuating".into(),
+            );
         }
         Ok(value)
     }
@@ -65,17 +79,18 @@ impl Binding {
         if !path.is_absolute() {
             return Err("absolute private binding path required".into());
         }
+        // Reject devices, pipes and symlinks before open. Revalidate the
+        // opened inode; this is a same-user configuration, not hostile root isolation.
+        let before = fs::symlink_metadata(path)?;
+        validate_file(&before)?;
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
             .open(path)?;
         let meta = file.metadata()?;
-        if !meta.is_file()
-            || meta.uid() != unsafe { libc::geteuid() }
-            || meta.mode() & 0o777 != 0o600
-            || meta.len() > MAX_BINDING_BYTES as u64
-        {
-            return Err("binding must be an owned regular file, mode 0600, <=4096 bytes".into());
+        validate_file(&meta)?;
+        if meta.dev() != before.dev() || meta.ino() != before.ino() {
+            return Err("binding file changed during open".into());
         }
         let mut bytes = Vec::new();
         file.take((MAX_BINDING_BYTES + 1) as u64)
@@ -88,14 +103,16 @@ impl Binding {
     }
 
     pub(crate) fn binding_ref(&self) -> String {
-        format!("usb:chronoscope:{}", self.hardware_serial.to_ascii_lowercase())
+        format!(
+            "usb:chronoscope:{}",
+            self.hardware_serial.to_ascii_lowercase()
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
     const FIXTURE: &str = r#"{
@@ -110,9 +127,18 @@ mod tests {
     #[test]
     fn exact_serial_path_and_logical_identity_are_separate() {
         let value = Binding::parse(FIXTURE.as_bytes()).unwrap();
-        assert_eq!(value.binding_ref(), "usb:chronoscope:rgd-cs-0123456789abcdef");
-        assert_eq!(serial_from_path(&value.by_id()), Some(value.hardware_serial.as_str()));
-        assert_eq!(serial_from_path("/dev/serial/by-id/usb-OpenRGD_RGD_Pulse_Pico_W_prototype-if00"), None);
+        assert_eq!(
+            value.binding_ref(),
+            "usb:chronoscope:rgd-cs-0123456789abcdef"
+        );
+        assert_eq!(
+            serial_from_path(&value.by_id()),
+            Some(value.hardware_serial.as_str())
+        );
+        assert_eq!(
+            serial_from_path("/dev/serial/by-id/usb-OpenRGD_RGD_Pulse_Pico_W_prototype-if00"),
+            None
+        );
         assert_eq!(serial_from_path("/dev/ttyACM0"), None);
     }
 
@@ -124,8 +150,14 @@ mod tests {
             FIXTURE.replace("usb_serial", "ethernet"),
             FIXTURE.replace("0123456789abcdef", "0000000000000000"),
             FIXTURE.replace("chronoscope-01", "../chronoscope"),
-            FIXTURE.replace("\"actuation_enabled\":false", "\"actuation_enabled\":false,\"source_verified\":true"),
-            FIXTURE.replace("\"actuation_enabled\":false", "\"actuation_enabled\":false,\"actuation_enabled\":true"),
+            FIXTURE.replace(
+                "\"actuation_enabled\":false",
+                "\"actuation_enabled\":false,\"source_verified\":true",
+            ),
+            FIXTURE.replace(
+                "\"actuation_enabled\":false",
+                "\"actuation_enabled\":false,\"actuation_enabled\":true",
+            ),
         ] {
             assert!(Binding::parse(text.as_bytes()).is_err());
         }
@@ -134,7 +166,8 @@ mod tests {
 
     #[test]
     fn local_file_guard_refuses_symlinks_and_nonprivate_file() {
-        let root = std::env::temp_dir().join(format!("pulse-binding-fixture-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("pulse-binding-fixture-{}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
         let path = root.join("binding.json");
         fs::write(&path, FIXTURE).unwrap();
@@ -145,6 +178,7 @@ mod tests {
         let link = root.join("link.json");
         std::os::unix::fs::symlink(&path, &link).unwrap();
         assert!(Binding::load(&link).is_err());
+        assert!(Binding::load(Path::new("/dev/null")).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 }

@@ -28,7 +28,9 @@
     },
     "hardware_serial": {
       "type": "string",
-      "pattern": "^RGD-CS-(?!([0-9a-f]{2})\\1{7}$)[0-9a-f]{16}$"
+      "pattern": "^RGD-CS-(?!([0-9a-f]{2})\\1{7}$)[0-9a-f]{16}$",
+      "minLength": 23,
+      "maxLength": 23
     },
     "actuation_enabled": {
       "const": false
