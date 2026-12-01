@@ -24,6 +24,35 @@ pub const PAGES_PER_SECTOR: u8 = (SECTOR_BYTES as usize / RECORD_LEN) as u8;
 pub const SAVE_IDLE_MS: u64 = 3_000;
 pub const SAVE_MIN_INTERVAL_MS: u64 = 15_000;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SaveGate {
+    WaitIdle,
+    WaitRate,
+    WaitUsb,
+    Ready,
+}
+
+/// Independent time and link policy; requires a pending local choice,
+/// healthy journal and one-shot permit at the firmware call site.
+pub fn save_gate(
+    now_ms: u64,
+    last_changed_ms: u64,
+    last_written_ms: Option<u64>,
+    usb_active: bool,
+    quiet_permit: bool,
+) -> SaveGate {
+    if now_ms.saturating_sub(last_changed_ms) < SAVE_IDLE_MS {
+        return SaveGate::WaitIdle;
+    }
+    if last_written_ms.is_some_and(|last| now_ms.saturating_sub(last) < SAVE_MIN_INTERVAL_MS) {
+        return SaveGate::WaitRate;
+    }
+    if usb_active && !quiet_permit {
+        return SaveGate::WaitUsb;
+    }
+    SaveGate::Ready
+}
+
 /// Platform adapter. The RP2040 implementation uses embassy-rp's
 /// blocking flash HAL, which pauses interrupts and cross-core XIP during
 /// programming. No raw ROM calls are made by this journal.
@@ -113,6 +142,23 @@ impl Journal {
         Ok(None)
     }
 
+    /// A blank first page alone is insufficient: inspect the whole sector.
+    fn sector_is_erased<F: FlashStorage>(
+        storage: &mut F,
+        sector: u8,
+    ) -> Result<bool, JournalError<F::Error>> {
+        let mut page = [0; RECORD_LEN];
+        for slot in 0..PAGES_PER_SECTOR {
+            storage
+                .read_page(Location { sector, slot }.offset(), &mut page)
+                .map_err(JournalError::Storage)?;
+            if !is_erased(&page) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Returns true only if a new record has been verified. Repeated
     /// equivalent choices are not written again (flash wear protection).
     ///
@@ -133,12 +179,13 @@ impl Journal {
                 blank
             } else {
                 let next_sector = 1u8 - active.sector;
-                // Keep the only confirmed record in the active sector.
-                // Erase *only* the inactive sector, even if it is already
-                // empty: this also discards any interrupted former writes.
-                storage
-                    .erase_sector(BASE_OFFSET + next_sector as u32 * SECTOR_BYTES)
-                    .map_err(JournalError::Storage)?;
+                // Keep the confirmed record in the active sector.
+                // A completely blank inactive sector needs no erase.
+                if !Self::sector_is_erased(storage, next_sector)? {
+                    storage
+                        .erase_sector(BASE_OFFSET + next_sector as u32 * SECTOR_BYTES)
+                        .map_err(JournalError::Storage)?;
+                }
                 Location {
                     sector: next_sector,
                     slot: 0,
@@ -343,6 +390,53 @@ mod tests {
             Err(JournalError::Storage(SimError::PowerCut)),
         );
         assert_eq!(Journal::load(&mut flash).unwrap().preferences(), old);
+    }
+
+    #[test]
+    fn quiet_permit_does_not_override_idle_or_wear_gate() {
+        assert_eq!(save_gate(2_999, 0, None, true, true), SaveGate::WaitIdle);
+        assert_eq!(
+            save_gate(14_999, 0, Some(0), true, true),
+            SaveGate::WaitRate
+        );
+        assert_eq!(
+            save_gate(15_000, 0, Some(0), true, false),
+            SaveGate::WaitUsb
+        );
+        assert_eq!(save_gate(15_000, 0, Some(0), true, true), SaveGate::Ready);
+        assert_eq!(save_gate(3_000, 0, None, false, false), SaveGate::Ready);
+    }
+
+    #[test]
+    fn rollover_skips_blank_sector_and_preserves_old_on_dirty_erase_failure() {
+        let mut flash = MemoryFlash::default();
+        let mut journal = Journal::load(&mut flash).unwrap();
+        for i in 0..16 {
+            let p = choices(SkinId::from_index((i % 4) as u8), Page::Imu);
+            journal.save(&mut flash, p).unwrap();
+        }
+        let next = choices(SkinId::Italia, Page::System);
+        assert!(journal.save(&mut flash, next).unwrap());
+        assert_eq!(flash.erase_count, 0);
+        assert_eq!(journal.sequence(), 17);
+        assert_eq!(Journal::load(&mut flash).unwrap().preferences(), next);
+        for i in 0..15 {
+            journal
+                .save(
+                    &mut flash,
+                    choices(SkinId::from_index((i % 4) as u8), Page::Somatic),
+                )
+                .unwrap();
+        }
+        assert_eq!(journal.sequence(), 32);
+        assert_eq!(flash.erase_count, 0);
+        let preserved = journal.preferences();
+        flash.erase_cutoff = Some(512);
+        assert_eq!(
+            journal.save(&mut flash, choices(SkinId::Italia, Page::Chronons)),
+            Err(JournalError::Storage(SimError::PowerCut))
+        );
+        assert_eq!(Journal::load(&mut flash).unwrap().preferences(), preserved);
     }
 
     #[test]

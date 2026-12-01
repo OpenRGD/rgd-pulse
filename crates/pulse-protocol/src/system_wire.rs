@@ -3,7 +3,8 @@
 //! Fixed 18-byte, CRC16-CCITT-FALSE LE frame; never a motor/CAN command.
 //!
 //! 0..2 magic SY; 2 version=1; 3 kind (1 Probe / 2 ProbeAck /
-//! 3 Sample / 4 SubscribePage / 5 PageHint)
+//! 3 Sample / 4 SubscribePage / 5 PageHint / 6 PrefsEnable / 7 PrefsReady /
+//! 8 PrefsRequest / 9 PrefsGrant / 10 PrefsDone)
 //! 4 flags (Sample: 0x01 Linux host measurement; PageHint: 0x02);
 //! 5 reserved=0; PageHint: seq LE at 6..10, K-page 0..3 at byte 10,
 //! remaining 11..15 zero. SubscribePage is all-zero payload.
@@ -11,6 +12,10 @@
 //! 14 physical host RAM used percent (0..100, MemTotal-MemAvailable)
 //! 15 Console API health: 0 unavailable/unverified, 1 validated /healthz
 //! 16..18 CRC16-CCITT-FALSE LE over first 16 bytes.
+//! Optional preferences coordination: Enable/Ready all zero; Request/Grant
+//! flag 0x04, nonzero id at 6..10, remaining zero. Done flags 0x10 saved,
+//! 0x11 cancelled, 0x12 failed; id at 6..10, journal sequence at 10..14,
+//! measured save ms u16 at 14..16. No host choice or flash command.
 //! Console health NEVER means the robot, CAN, motors or power are ready.
 
 use crate::crc16_ccitt_false;
@@ -20,6 +25,7 @@ pub const VERSION: u8 = 1;
 const MAGIC: [u8; 2] = *b"SY";
 const FLAG_OBSERVED_LINUX_HOST: u8 = 0x01;
 const FLAG_UI_PAGE: u8 = 0x02;
+const FLAG_PREFS_WINDOW: u8 = 0x04;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Snapshot {
@@ -38,6 +44,21 @@ pub struct PageHint {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PrefsOutcome {
+    Saved,
+    Cancelled,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PrefsCompletion {
+    pub request_id: u32,
+    pub outcome: PrefsOutcome,
+    pub sequence: u32,
+    pub elapsed_ms: u16,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Frame {
     Probe,
     ProbeAck,
@@ -46,6 +67,13 @@ pub enum Frame {
     SubscribePage,
     /// Pico reports local current page to avoid forwarding invisible telemetry.
     PageHint(PageHint),
+    PrefsEnable,
+    PrefsReady,
+    /// Device requests one locally due journal commit.
+    PrefsRequest(u32),
+    /// Host confirms telemetry pause, never sets preferences.
+    PrefsGrant(u32),
+    PrefsDone(PrefsCompletion),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -68,6 +96,28 @@ pub fn encode(frame: Frame) -> [u8; FRAME_LEN] {
         Frame::Probe => out[3] = 1,
         Frame::ProbeAck => out[3] = 2,
         Frame::SubscribePage => out[3] = 4,
+        Frame::PrefsEnable => out[3] = 6,
+        Frame::PrefsReady => out[3] = 7,
+        Frame::PrefsRequest(id) | Frame::PrefsGrant(id) => {
+            out[3] = if matches!(frame, Frame::PrefsRequest(_)) {
+                8
+            } else {
+                9
+            };
+            out[4] = FLAG_PREFS_WINDOW;
+            out[6..10].copy_from_slice(&id.to_le_bytes());
+        }
+        Frame::PrefsDone(done) => {
+            out[3] = 10;
+            out[4] = match done.outcome {
+                PrefsOutcome::Saved => 0x10,
+                PrefsOutcome::Cancelled => 0x11,
+                PrefsOutcome::Failed => 0x12,
+            };
+            out[6..10].copy_from_slice(&done.request_id.to_le_bytes());
+            out[10..14].copy_from_slice(&done.sequence.to_le_bytes());
+            out[14..16].copy_from_slice(&done.elapsed_ms.to_le_bytes());
+        }
         Frame::PageHint(hint) => {
             out[3] = 5;
             out[4] = FLAG_UI_PAGE;
@@ -105,15 +155,50 @@ pub fn decode(raw: &[u8]) -> Result<Frame, Error> {
         return Err(Error::Checksum);
     }
     match raw[3] {
-        1 | 2 | 4 => {
+        1 | 2 | 4 | 6 | 7 => {
             if raw[4..16].iter().any(|b| *b != 0) {
                 return Err(Error::Flags);
             }
             Ok(match raw[3] {
                 1 => Frame::Probe,
                 2 => Frame::ProbeAck,
-                _ => Frame::SubscribePage,
+                4 => Frame::SubscribePage,
+                6 => Frame::PrefsEnable,
+                _ => Frame::PrefsReady,
             })
+        }
+        8 | 9 => {
+            if raw[4] != FLAG_PREFS_WINDOW || raw[10..16].iter().any(|b| *b != 0) {
+                return Err(Error::Flags);
+            }
+            let id = u32::from_le_bytes([raw[6], raw[7], raw[8], raw[9]]);
+            if id == 0 {
+                return Err(Error::InvalidSample);
+            }
+            Ok(if raw[3] == 8 {
+                Frame::PrefsRequest(id)
+            } else {
+                Frame::PrefsGrant(id)
+            })
+        }
+        10 => {
+            let outcome = match raw[4] {
+                0x10 => PrefsOutcome::Saved,
+                0x11 => PrefsOutcome::Cancelled,
+                0x12 => PrefsOutcome::Failed,
+                _ => return Err(Error::Flags),
+            };
+            let request_id = u32::from_le_bytes([raw[6], raw[7], raw[8], raw[9]]);
+            let elapsed_ms = u16::from_le_bytes([raw[14], raw[15]]);
+            if request_id == 0 || (outcome == PrefsOutcome::Cancelled && elapsed_ms != 0) {
+                return Err(Error::InvalidSample);
+            }
+            Ok(Frame::PrefsDone(PrefsCompletion {
+                request_id,
+                outcome,
+                sequence: u32::from_le_bytes([raw[10], raw[11], raw[12], raw[13]]),
+                elapsed_ms,
+            }))
         }
         5 => {
             if raw[4] != FLAG_UI_PAGE || raw[11..16].iter().any(|b| *b != 0) {
@@ -348,6 +433,57 @@ mod tests {
         let crc = crc16_ccitt_false(&raw[..16]);
         raw[16..18].copy_from_slice(&crc.to_le_bytes());
         assert_eq!(decode(&raw), Err(Error::InvalidSample));
+    }
+
+    #[test]
+    fn optional_prefs_frames_roundtrip_and_reject_invalid_fields() {
+        for frame in [
+            Frame::PrefsEnable,
+            Frame::PrefsReady,
+            Frame::PrefsRequest(17),
+            Frame::PrefsGrant(17),
+            Frame::PrefsDone(PrefsCompletion {
+                request_id: 17,
+                outcome: PrefsOutcome::Saved,
+                sequence: 0, // journal sequence can wrap
+                elapsed_ms: 400,
+            }),
+            Frame::PrefsDone(PrefsCompletion {
+                request_id: 17,
+                outcome: PrefsOutcome::Cancelled,
+                sequence: 16,
+                elapsed_ms: 0,
+            }),
+            Frame::PrefsDone(PrefsCompletion {
+                request_id: 17,
+                outcome: PrefsOutcome::Failed,
+                sequence: 16,
+                elapsed_ms: 12,
+            }),
+        ] {
+            let raw = encode(frame);
+            assert_eq!(decode(&raw), Ok(frame));
+            let mut corrupted = raw;
+            corrupted[6] ^= 1;
+            assert_eq!(decode(&corrupted), Err(Error::Checksum));
+        }
+        for frame in [Frame::PrefsRequest(0), Frame::PrefsGrant(0)] {
+            assert_eq!(decode(&encode(frame)), Err(Error::InvalidSample));
+        }
+        assert_eq!(
+            decode(&encode(Frame::PrefsDone(PrefsCompletion {
+                request_id: 1,
+                outcome: PrefsOutcome::Cancelled,
+                sequence: 16,
+                elapsed_ms: 1,
+            }))),
+            Err(Error::InvalidSample)
+        );
+        let mut bad = encode(Frame::PrefsGrant(1));
+        bad[10] = 1;
+        let crc = crc16_ccitt_false(&bad[..16]);
+        bad[16..18].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(decode(&bad), Err(Error::Flags));
     }
 
     #[test]

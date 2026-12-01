@@ -4,6 +4,7 @@
 //! No motion commands exist. A receiver must never infer physical safety from a frame.
 
 pub mod imu_wire;
+pub mod prefs_window;
 pub mod system_wire;
 pub mod usb_identity;
 

@@ -294,6 +294,26 @@ pub fn preflight(binding_file: &str) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Finite operator bench using the exact same private binding and CDC
+/// ownership policy as the future service, with no systemd install/notify.
+pub fn prefs_bench(binding_file: &str, seconds: u64) -> Result<(), Box<dyn Error>> {
+    if !(1..=600).contains(&seconds) {
+        return Err("duration must be 1..600 seconds".into());
+    }
+    let binding = Binding::load(Path::new(binding_file))?;
+    let path = binding.by_id();
+    validate_host(&path)?;
+    let _lock = service_lock()?;
+    install_stop_handlers()?;
+    let mut port = open_pico(&path)?;
+    let result = mux_live::run_session(&mut port, Some(seconds), false, true);
+    if let Err(error) = port.write_data_terminal_ready(false) {
+        eprintln!("PULSE PREFS BENCH: DTR close unavailable: {error}");
+    }
+    drop(port);
+    result
+}
+
 pub fn run(binding_file: &str) -> Result<(), Box<dyn Error>> {
     // Load once at explicit process start. No automatic enrollment, runtime
     // config edits, fallback to another device or remote rebind action.
@@ -314,7 +334,7 @@ pub fn run(binding_file: &str) -> Result<(), Box<dyn Error>> {
                 let started = Instant::now();
                 let outcome = report("Pico opened; negotiating PULSE protocols")
                     .map_err(|e| -> Box<dyn Error> { Box::new(e) })
-                    .and_then(|_| mux_live::run_session(&mut port, None, false));
+                    .and_then(|_| mux_live::run_session(&mut port, None, false, true));
                 // Always close the physical session before retry, including
                 // error/TERM paths. DTR deassertion clears Pico samples.
                 if let Err(error) = port.write_data_terminal_ready(false) {
