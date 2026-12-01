@@ -29,7 +29,11 @@ use panic_halt as _;
 use pulse_protocol::{
     encode,
     imu_wire::{self, Decoder as ImuDecoder, Frame as ImuFrame},
-    system_wire::{self, Decoder as SystemDecoder, Frame as SystemFrame, PageHint},
+    prefs_window::DeviceWindow,
+    system_wire::{
+        self, Decoder as SystemDecoder, Frame as SystemFrame, PageHint, PrefsCompletion,
+        PrefsOutcome,
+    },
     Frame, Kind, StreamDecoder,
 };
 use pulse_ui::{
@@ -45,7 +49,7 @@ use pulse_ui::{
     system::{HostSnapshot, HostStatus, SystemView},
     UiState,
 };
-use preferences_store::PreferencesStore;
+use preferences_store::{CommitResult, PreferencesStore};
 use render::{Frame as Framebuffer, RenderData, UsbState, PIXELS};
 use static_cell::StaticCell;
 
@@ -68,6 +72,19 @@ const BUTTON_DEBOUNCE_MS: u64 = 140;
 // Never interpreted as robot commands, never stored in flash.
 const PAGE_HINT_HEARTBEAT_MS: u64 = 1_500;
 
+// Bounded coordination messages. A failed response never authorizes a
+// new flash operation; the host will end the session on timeout.
+async fn send_prefs_frame(
+    cdc: &mut CdcAcmClass<'static, MyUsbDriver>,
+    frame: SystemFrame,
+) -> bool {
+    let raw = system_wire::encode(frame);
+    matches!(
+        select(cdc.write_packet(&raw), Timer::after_millis(500)).await,
+        Either::First(Ok(()))
+    )
+}
+
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     let p: Peripherals = embassy_rp::init(Default::default());
@@ -89,6 +106,7 @@ async fn main(spawner: Spawner) {
     config.serial_number = preference_store
         .usb_serial()
         .and_then(|serial| core::str::from_utf8(USB_SERIAL.init(serial)).ok());
+    let identified_flash = config.serial_number.is_some();
     config.max_power = 100;
     config.max_packet_size_0 = 64;
 
@@ -176,6 +194,7 @@ async fn main(spawner: Spawner) {
     let mut page_hint_sent_at: Option<u64> = None;
     let mut page_hint_last_page: Option<pulse_ui::Page> = None;
     let mut page_hint_sequence: u32 = 0;
+    let mut prefs_window = DeviceWindow::default();
     let mut system_view = SystemView::new(); // Host uptime/RAM/Console only
     let mut last_system_status = HostStatus::NoSource;
     let mut rx_packet = [0u8; 64];
@@ -189,6 +208,9 @@ async fn main(spawner: Spawner) {
     let mut needs_draw = true;
 
     loop {
+        if !usb_connected || !cdc.dtr() {
+            prefs_window.reset();
+        }
         // Embassy wait_connection() sees enabled endpoints, not host DTR.
         // Respect DTR to re-arm HELLO for every host open/close cycle.
         if !cdc.dtr() {
@@ -394,7 +416,29 @@ async fn main(spawner: Spawner) {
                                     page_hint_last_page = None;
                                     page_hint_sequence = 0;
                                 }
-                                SystemFrame::SubscribePage
+                                SystemFrame::PrefsEnable
+                                    if identified_flash
+                                        && usb_connected
+                                        && cdc.dtr()
+                                        && imu_negotiated
+                                        && system_negotiated
+                                        && page_watch_enabled =>
+                                {
+                                    if prefs_window.enable()
+                                        && !send_prefs_frame(&mut cdc, SystemFrame::PrefsReady).await
+                                    {
+                                        prefs_window.fault();
+                                    }
+                                }
+                                SystemFrame::PrefsGrant(id) if usb_connected && cdc.dtr() => {
+                                    let _ = prefs_window.grant(id, Instant::now().as_millis());
+                                }
+                                SystemFrame::PrefsEnable
+                                | SystemFrame::PrefsReady
+                                | SystemFrame::PrefsGrant(_)
+                                | SystemFrame::PrefsRequest(_)
+                                | SystemFrame::PrefsDone(_)
+                                | SystemFrame::SubscribePage
                                 | SystemFrame::PageHint(_)
                                 | SystemFrame::Snapshot(_)
                                 | SystemFrame::ProbeAck => {}
@@ -575,16 +619,79 @@ async fn main(spawner: Spawner) {
             }
         }
 
-        // Persist only APPLIED skin and selected K-page, never menu previews,
-        // focus/zoom, synthetic telemetry or any sensor observation. A stable
-        // choice is committed at most once per debounce window and only
-        // when no USB CDC/DTR session is active.
+        // Persist only APPLIED skin and selected K-page. All UI input has
+        // been applied before rechecking due policy and consuming a permit.
+        // Old clients never enable this feature; they retain DTR inhibition.
         let previous_preferences = preference_store.snapshot();
-        preference_store.observe(Preferences::new(settings.applied, ui.page), now_ms);
-        preference_store.poll(now_ms, cdc.dtr());
+        let prefs_now = Instant::now().as_millis();
+        preference_store.observe(Preferences::new(settings.applied, ui.page), prefs_now);
+        let usb_active = cdc.dtr();
+        let coordinated = identified_flash
+            && usb_active
+            && usb_connected
+            && imu_negotiated
+            && system_negotiated
+            && page_watch_enabled;
+        if !coordinated {
+            prefs_window.reset();
+        }
+        let due = preference_store.ready(prefs_now);
+        if let Some(action) = prefs_window.take_action(prefs_now, due) {
+            let started = Instant::now().as_millis();
+            // The grant follows earlier host telemetry in the ordered stream.
+            // No async flash/DMA or remote choice setter is introduced.
+            let result = if action.commit && coordinated && cdc.dtr() {
+                preference_store.poll(started, true, true)
+            } else {
+                CommitResult::NoWrite
+            };
+            let outcome = match result {
+                CommitResult::Saved => PrefsOutcome::Saved,
+                CommitResult::Failed => PrefsOutcome::Failed,
+                CommitResult::NoWrite => PrefsOutcome::Cancelled,
+            };
+            let elapsed_ms = if outcome == PrefsOutcome::Cancelled {
+                0
+            } else {
+                Instant::now().as_millis().saturating_sub(started).min(u16::MAX as u64) as u16
+            };
+            let done = PrefsCompletion {
+                request_id: action.id,
+                outcome,
+                sequence: preference_store.snapshot().sequence,
+                elapsed_ms,
+            };
+            if !send_prefs_frame(&mut cdc, SystemFrame::PrefsDone(done)).await {
+                prefs_window.fault();
+            }
+            needs_draw = true;
+        } else {
+            let _ = preference_store.poll(prefs_now, usb_active, false);
+            if coordinated {
+                if let Some(id) = prefs_window.request(prefs_now, due) {
+                    if !send_prefs_frame(&mut cdc, SystemFrame::PrefsRequest(id)).await {
+                        prefs_window.fault();
+                    }
+                }
+            }
+        }
         let current_preferences = preference_store.snapshot();
         if diagnostics.open && current_preferences != previous_preferences {
             needs_draw = true;
+        }
+
+        let render_now = Instant::now().as_millis();
+        // Blocking flash may cross a display freshness boundary. Re-evaluate
+        // after maintenance, never draw old samples using pre-flash time.
+        let current_imu_status = imu_view.status(render_now);
+        let current_system_status = system_view.status(render_now);
+        if current_imu_status != last_imu_status {
+            last_imu_status = current_imu_status;
+            needs_draw |= ui.page == pulse_ui::Page::Imu;
+        }
+        if current_system_status != last_system_status {
+            last_system_status = current_system_status;
+            needs_draw |= ui.page == pulse_ui::Page::System;
         }
 
         if needs_draw {
@@ -625,7 +732,7 @@ async fn main(spawner: Spawner) {
                     demo_sequence: last_demo_sequence.unwrap_or(0),
                     invalid_frames,
                 };
-                render::render(&mut image, &ui, &info, &imu_view, &system_view, now_ms);
+                render::render(&mut image, &ui, &info, &imu_view, &system_view, render_now);
             }
             lcd.flush_rgb565(image.data);
             needs_draw = false;

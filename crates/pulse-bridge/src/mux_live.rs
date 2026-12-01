@@ -16,7 +16,8 @@ use crate::{
 };
 use pulse_protocol::{
     imu_wire::{self, Frame as ImuFrame},
-    system_wire::{self, Frame as SystemFrame, PageHint},
+    prefs_window::HostWindow,
+    system_wire::{self, Frame as SystemFrame, PageHint, PrefsOutcome},
 };
 use pulse_ui::imu::Origin;
 use std::{
@@ -179,7 +180,7 @@ pub fn run(serial_by_id: &str, seconds: u64, profiling: bool) -> Result<(), Box<
     let mut port = serialport::new(serial_by_id, 115_200)
         .timeout(PICO_READ_TIMEOUT)
         .open()?;
-    run_session(&mut *port, Some(seconds), profiling)
+    run_session(&mut *port, Some(seconds), profiling, false)
 }
 
 /// A session owns no device-discovery or service lifecycle policy.
@@ -189,19 +190,20 @@ pub(crate) fn run_session(
     port: &mut dyn serialport::SerialPort,
     seconds: Option<u64>,
     profiling: bool,
+    coordinated: bool,
 ) -> Result<(), Box<dyn Error>> {
     let managed = seconds.is_none();
-    if managed && managed_bridge::stopping() {
+    if coordinated && managed_bridge::stopping() {
         return Ok(());
     }
     imu_live::expect_pico_hello(port)?;
     println!("PULSE/1 HELLO OK");
-    if managed && managed_bridge::stopping() {
+    if coordinated && managed_bridge::stopping() {
         return Ok(());
     }
     imu_live::require_imu_capability(port)?;
     println!("PULSE/IMU-1 PROBE/ACK OK");
-    if managed && managed_bridge::stopping() {
+    if coordinated && managed_bridge::stopping() {
         return Ok(());
     }
     system_host::require_sys_capability(port)?;
@@ -209,7 +211,7 @@ pub(crate) fn run_session(
 
     // Host asks for page *observation*, not UI control. The Pico only
     // sends this if it accepted a SYS probe in the same USB CDC session.
-    if managed && managed_bridge::stopping() {
+    if coordinated && managed_bridge::stopping() {
         return Ok(());
     }
     port.write_all(&system_wire::encode(SystemFrame::SubscribePage))?;
@@ -237,26 +239,87 @@ pub(crate) fn run_session(
     let mut k3 = K3Evidence::default();
     let started = Instant::now();
     let deadline = seconds.map(|n| started + Duration::from_secs(n));
+    let mut prefs = HostWindow::new(coordinated, 0);
+    let mut prefs_saved = 0u32;
+    let mut prefs_cancelled = 0u32;
+    let mut prefs_failed = 0u32;
+    let mut max_quiet_ms = 0u64;
+    if coordinated {
+        port.write_all(&system_wire::encode(SystemFrame::PrefsEnable))?;
+    }
     let mut last_status = None;
     let mut last_log = started;
     if managed {
         managed_bridge::report("USB negotiated; waiting for page hint")?;
     }
 
-    while deadline.map(|end| Instant::now() < end).unwrap_or(true) {
-        if managed && managed_bridge::stopping() {
+    while deadline.map(|end| Instant::now() < end).unwrap_or(true) || prefs.waiting() {
+        if coordinated && managed_bridge::stopping() {
             break;
+        }
+        if prefs.timed_out(started.elapsed().as_millis() as u64) {
+            return Err(
+                "PULSE PREFS TIMEOUT: close CDC; never resume without matched completion".into(),
+            );
         }
         // Only one thread reads/writes Pico CDC; no race with standalone
         // imu-live/system-live. 50ms bounded serial read avoids busy spinning.
         match port.read(&mut reader) {
             Ok(len) => {
                 for byte in reader[..len].iter().copied() {
-                    if let Some(Ok(SystemFrame::PageHint(hint))) = page_decoder.push(byte) {
-                        if page.observe(hint, Instant::now()) {
-                            if previous_page != Some(hint.page) {
-                                println!("PICO VIEW = K{}", hint.page + 1);
+                    if let Some(Ok(frame)) = page_decoder.push(byte) {
+                        let elapsed = started.elapsed().as_millis() as u64;
+                        match frame {
+                            SystemFrame::PageHint(hint) => {
+                                if page.observe(hint, Instant::now())
+                                    && previous_page != Some(hint.page)
+                                {
+                                    println!("PICO VIEW = K{}", hint.page + 1);
+                                }
                             }
+                            SystemFrame::PrefsReady if coordinated => {
+                                if !prefs.ready(elapsed) {
+                                    return Err("unexpected PULSE PREFS READY".into());
+                                }
+                                println!("PULSE PREFS READY: local saves only");
+                            }
+                            SystemFrame::PrefsRequest(id) if coordinated => {
+                                if managed_bridge::stopping() {
+                                    break;
+                                }
+                                if !prefs.request(id, elapsed) {
+                                    return Err("unexpected PULSE PREFS REQUEST".into());
+                                }
+                                // Enter pause before sending grant. This same
+                                // CDC owner is the only sender. Ordered USB
+                                // delivery places earlier samples before grant.
+                                port.write_all(&system_wire::encode(SystemFrame::PrefsGrant(id)))?;
+                                println!("PULSE PREFS PAUSE id={id}");
+                            }
+                            SystemFrame::PrefsDone(done) if coordinated => {
+                                let Some(quiet_ms) = prefs.done(done.request_id, elapsed) else {
+                                    return Err("unexpected or late PULSE PREFS DONE".into());
+                                };
+                                max_quiet_ms = max_quiet_ms.max(quiet_ms);
+                                match done.outcome {
+                                    PrefsOutcome::Saved => {
+                                        prefs_saved = prefs_saved.saturating_add(1)
+                                    }
+                                    PrefsOutcome::Cancelled => {
+                                        prefs_cancelled = prefs_cancelled.saturating_add(1)
+                                    }
+                                    PrefsOutcome::Failed => {
+                                        prefs_failed = prefs_failed.saturating_add(1)
+                                    }
+                                }
+                                last_imu_tx = None;
+                                last_sys_tx = None;
+                                println!(
+                                    "PULSE PREFS DONE id={} outcome={:?} journal_seq={} save_ms={} quiet_ms={}",
+                                    done.request_id, done.outcome, done.sequence, done.elapsed_ms, quiet_ms
+                                );
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -270,6 +333,17 @@ pub(crate) fn run_session(
         }
 
         let now = Instant::now();
+        if coordinated && managed_bridge::stopping() {
+            break;
+        }
+        if prefs.timed_out(started.elapsed().as_millis() as u64) {
+            return Err(
+                "PULSE PREFS TIMEOUT: close CDC; never resume without matched completion".into(),
+            );
+        }
+        if !prefs.waiting() && deadline.is_some_and(|end| now >= end) {
+            break;
+        }
         let active = page.current(now);
         if managed {
             if managed_bridge::stopping() {
@@ -282,21 +356,25 @@ pub(crate) fn run_session(
                 return Err("Pico page heartbeat missing; reopen CDC".into());
             }
             if active != previous_page || due(last_status, MANAGED_STATUS_INTERVAL, now) {
-                let view = match active {
-                    Some(0) => "K1 idle",
-                    Some(1) => "K2 idle",
-                    Some(PAGE_IMU) if ws.is_some() => {
-                        if last_imu_tx.is_some_and(|t| {
-                            now.saturating_duration_since(t) <= Duration::from_millis(800)
-                        }) {
-                            "K3 WS connected; recent IMU forward"
-                        } else {
-                            "K3 WS connected; no recent IMU forward"
+                let view = if prefs.waiting() {
+                    "preferences quiet window / negotiation"
+                } else {
+                    match active {
+                        Some(0) => "K1 idle",
+                        Some(1) => "K2 idle",
+                        Some(PAGE_IMU) if ws.is_some() => {
+                            if last_imu_tx.is_some_and(|t| {
+                                now.saturating_duration_since(t) <= Duration::from_millis(800)
+                            }) {
+                                "K3 WS connected; recent IMU forward"
+                            } else {
+                                "K3 WS connected; no recent IMU forward"
+                            }
                         }
+                        Some(PAGE_IMU) => "K3 waiting for Console WS",
+                        Some(PAGE_SYSTEM) => "K4 host sampling",
+                        _ => "no valid page lease",
                     }
-                    Some(PAGE_IMU) => "K3 waiting for Console WS",
-                    Some(PAGE_SYSTEM) => "K4 host sampling",
-                    _ => "no valid page lease",
                 };
                 managed_bridge::report(&format!(
                     "USB session: {view}; IMU forwarded={imu_sent}; SYS forwarded={sys_sent}"
@@ -337,10 +415,18 @@ pub(crate) fn run_session(
             previous_page = active;
         }
 
+        // No telemetry writes or WS reads while a preference window is
+        // outstanding. A short backlog is still subject to the existing
+        // host receipt-age and sequence checks after completion. No source
+        // restamp, new subscriber, publisher stop or synthetic sample.
+        if !prefs.allows_telemetry() {
+            continue;
+        }
+
         if system_needed(active) && due(last_sys_tx, SYS_MIN_TX_INTERVAL, now) {
             let seq = sys_sent.checked_add(1).ok_or("SYS sequence overflow")?;
             let observation = system_host::host_snapshot(seq)?;
-            if managed && managed_bridge::stopping() {
+            if coordinated && managed_bridge::stopping() {
                 break;
             }
             port.write_all(&system_wire::encode(SystemFrame::Snapshot(observation)))?;
@@ -392,7 +478,7 @@ pub(crate) fn run_session(
             }
         }
 
-        if managed && managed_bridge::stopping() {
+        if coordinated && managed_bridge::stopping() {
             break;
         }
         let mut lost_ws = false;
@@ -421,7 +507,7 @@ pub(crate) fn run_session(
                             }
                             match console_imu::to_wire(sample) {
                                 Ok(wire) => {
-                                    if managed && managed_bridge::stopping() {
+                                    if coordinated && managed_bridge::stopping() {
                                         break;
                                     }
                                     port.write_all(&imu_wire::encode(ImuFrame::SensorSample(
@@ -500,6 +586,19 @@ pub(crate) fn run_session(
         ws_imu_received, ws_connect_failures, ws_disconnects,
     );
     println!("No robot safety, CAN or motor state inferred.");
+    if coordinated {
+        println!(
+            "PULSE PREFS SUMMARY: saved={} cancelled={} failed={} outstanding={} max_quiet_ms={}",
+            prefs_saved,
+            prefs_cancelled,
+            prefs_failed,
+            prefs.waiting(),
+            max_quiet_ms,
+        );
+        if prefs_failed > 0 && !managed {
+            return Err("preference commit failure reported by Pico".into());
+        }
+    }
     Ok(())
 }
 

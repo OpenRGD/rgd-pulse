@@ -2,7 +2,8 @@
 //! Never writes CAN, motors, calibration, IMU or any robot safety parameter.
 //! A 2MiB flash JEDEC capacity code is REQUIRED before journal access.
 //! All flash operations are performed on CORE0 via Embassy RP 0.3.1 HAL,
-//! not from an interrupt, and save is suppressed while CDC DTR is asserted.
+//! not from an interrupt. With DTR asserted a negotiated one-shot quiet
+//! permit is required; legacy clients retain offline-only saves.
 //! Keep power for at least 20s after a preference change for first bench.
 //!
 //! Any flash failure is latched and visible in the local diagnostic overlay.
@@ -13,12 +14,12 @@ use embassy_rp::{
     flash::{Blocking, Error as FlashError, Flash},
     peripherals::FLASH,
 };
+use embassy_time::Instant;
 use pulse_protocol::usb_identity::{self, SERIAL_LEN, UID_LEN};
 use pulse_ui::{
     preferences::{Preferences, RECORD_LEN},
     preferences_journal::{
-        FlashStorage, Journal, JournalError, FLASH_BYTES, SAVE_IDLE_MS, SAVE_MIN_INTERVAL_MS,
-        SECTOR_BYTES,
+        save_gate, FlashStorage, Journal, JournalError, SaveGate, FLASH_BYTES, SECTOR_BYTES,
     },
 };
 
@@ -46,7 +47,7 @@ impl PersistState {
             Self::Restored => "RESTORED",
             Self::Pending => "PENDING",
             Self::WaitIdle => "WAIT IDLE",
-            Self::WaitUsb => "WAIT USB DTR",
+            Self::WaitUsb => "WAIT USB QUIET",
             Self::WaitRate => "WAIT RATE",
             Self::Saved => "SAVED",
             Self::CapacityMismatch => "BAD FLASH ID",
@@ -65,6 +66,13 @@ pub struct Snapshot {
     pub saved: Preferences,
     pub pending: Option<Preferences>,
     pub error_code: u8,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CommitResult {
+    NoWrite,
+    Saved,
+    Failed,
 }
 
 pub struct PreferencesStore<'d> {
@@ -208,52 +216,70 @@ impl<'d> PreferencesStore<'d> {
         }
     }
 
-    pub fn poll(&mut self, now_ms: u64, usb_cdc_active: bool) {
+    pub fn ready(&self, now_ms: u64) -> bool {
+        !self.writes_disabled
+            && self.pending.is_some()
+            && self.journal.is_some()
+            && save_gate(now_ms, self.last_changed_ms, self.last_written_ms, false, false)
+                == SaveGate::Ready
+    }
+
+    pub fn poll(
+        &mut self,
+        now_ms: u64,
+        usb_cdc_active: bool,
+        quiet_permit: bool,
+    ) -> CommitResult {
         if self.writes_disabled {
-            return;
+            return CommitResult::NoWrite;
         }
         let Some(choices) = self.pending else {
-            return;
+            return CommitResult::NoWrite;
         };
-        if usb_cdc_active {
-            self.state = PersistState::WaitUsb;
-            return;
-        }
-        if now_ms.saturating_sub(self.last_changed_ms) < SAVE_IDLE_MS {
-            self.state = PersistState::WaitIdle;
-            return;
-        }
-        if self
-            .last_written_ms
-            .map(|previous| now_ms.saturating_sub(previous) < SAVE_MIN_INTERVAL_MS)
-            .unwrap_or(false)
-        {
-            self.state = PersistState::WaitRate;
-            return;
-        }
-
-        let Some(mut journal) = self.journal.take() else {
-            self.writes_disabled = true;
-            self.state = PersistState::ReadError;
-            self.error_code = 7;
-            return;
-        };
-        let result = journal.save(self, choices);
-        self.journal = Some(journal);
-        match result {
-            Ok(_) => {
-                self.pending = None;
-                self.last_written_ms = Some(now_ms);
-                self.state = PersistState::Saved;
-                self.error_code = 0;
+        match save_gate(
+            now_ms,
+            self.last_changed_ms,
+            self.last_written_ms,
+            usb_cdc_active,
+            quiet_permit,
+        ) {
+            SaveGate::WaitIdle => self.state = PersistState::WaitIdle,
+            SaveGate::WaitRate => self.state = PersistState::WaitRate,
+            SaveGate::WaitUsb => self.state = PersistState::WaitUsb,
+            SaveGate::Ready => {
+                let Some(mut journal) = self.journal.take() else {
+                    self.writes_disabled = true;
+                    self.state = PersistState::ReadError;
+                    self.error_code = 7;
+                    return CommitResult::Failed;
+                };
+                let result = journal.save(self, choices);
+                self.journal = Some(journal);
+                return match result {
+                    Ok(wrote) => {
+                        self.pending = None;
+                        if wrote {
+                            self.last_written_ms = Some(Instant::now().as_millis());
+                        }
+                        self.state = PersistState::Saved;
+                        self.error_code = 0;
+                        if wrote {
+                            CommitResult::Saved
+                        } else {
+                            CommitResult::NoWrite
+                        }
+                    }
+                    Err(error) => {
+                        // Never retry an interrupted write this power-on session.
+                        self.error_code = error_code(&error);
+                        self.writes_disabled = true;
+                        self.pending = None;
+                        self.state = PersistState::WriteError;
+                        CommitResult::Failed
+                    }
+                };
             }
-            Err(error) => {
-                // Never retry an interrupted write this power-on session.
-                self.error_code = error_code(&error);
-                self.writes_disabled = true;
-                self.pending = None;
-                self.state = PersistState::WriteError;
-            }
         }
+        CommitResult::NoWrite
     }
 }

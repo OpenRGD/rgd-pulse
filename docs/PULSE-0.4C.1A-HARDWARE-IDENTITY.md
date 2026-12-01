@@ -52,3 +52,5 @@ See docs/handoffs/PULSE-TO-PERIPH-HARDWARE-IDENTITY-01.md. Existing PERIPH contr
 6. 0.4C.1B remains required before unattended activation: preferences saves are suppressed with CDC DTR asserted; this identity change does not solve persistent-service flash scheduling.
 
 Offline tests exercise deterministic encoding, supported chip list, invalid/mismatched UID, exact descriptor selection, distinct/duplicate serials, wrong robot, JSON schema fields and local file permissions. Actual device ID, udev naming, cold boot, USB relocation and future PERIPH registration remain physical/owner gates.
+
+**Successor:** [0.4C.1B Permanent Preferences](PULSE-0.4C.1B-PERMANENT-PREFERENCES.md) adds explicit local save coordination without changing the persistent identity or the private binding. This 0.4C.1A document remains the historical rollback contract.
