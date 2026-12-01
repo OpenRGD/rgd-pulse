@@ -361,18 +361,18 @@ pub(crate) fn run_session(
                 } else {
                     match active {
                         Some(0) => "K1 idle",
-                    Some(1) => "K2 idle",
-                    Some(PAGE_IMU) if ws.is_some() => {
-                        if last_imu_tx.is_some_and(|t| {
-                            now.saturating_duration_since(t) <= Duration::from_millis(800)
-                        }) {
-                            "K3 WS connected; recent IMU forward"
-                        } else {
-                            "K3 WS connected; no recent IMU forward"
+                        Some(1) => "K2 idle",
+                        Some(PAGE_IMU) if ws.is_some() => {
+                            if last_imu_tx.is_some_and(|t| {
+                                now.saturating_duration_since(t) <= Duration::from_millis(800)
+                            }) {
+                                "K3 WS connected; recent IMU forward"
+                            } else {
+                                "K3 WS connected; no recent IMU forward"
+                            }
                         }
-                    }
-                    Some(PAGE_IMU) => "K3 waiting for Console WS",
-                    Some(PAGE_SYSTEM) => "K4 host sampling",
+                        Some(PAGE_IMU) => "K3 waiting for Console WS",
+                        Some(PAGE_SYSTEM) => "K4 host sampling",
                         _ => "no valid page lease",
                     }
                 };
