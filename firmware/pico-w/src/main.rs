@@ -74,7 +74,10 @@ const PAGE_HINT_HEARTBEAT_MS: u64 = 1_500;
 
 // Bounded coordination messages. A failed response never authorizes a
 // new flash operation; the host will end the session on timeout.
-async fn send_prefs_frame(cdc: &mut CdcAcmClass<'_, MyUsbDriver>, frame: SystemFrame) -> bool {
+async fn send_prefs_frame(
+    cdc: &mut CdcAcmClass<'static, MyUsbDriver>,
+    frame: SystemFrame,
+) -> bool {
     let raw = system_wire::encode(frame);
     matches!(
         select(cdc.write_packet(&raw), Timer::after_millis(500)).await,
